@@ -99,7 +99,8 @@ def test_order_confirmation_full_path(browser, srv, tmp_path):
     pg.wait_for_selector('button[data-a="docMarkSent"]')
     assert pg.locator("h1 .pill").inner_text() == "not sent"
     assert pg.locator("h1").inner_text().startswith("Order confirmation AB-")
-    assert pg.locator('[data-change="docStatus"] option[value="paid"]').count() == 0
+    assert pg.locator('[data-change="docStatus"]').count() == 0
+    assert pg.locator('button[data-a="docMarkPaid"]').count() == 0
     pg.click('button[data-a="docMarkSent"]')
     pg.wait_for_function("() => document.querySelector('h1 .pill')?.textContent === 'sent'")
     pg.goto(srv.base + "/#/sales/order_confirmations")
@@ -126,8 +127,10 @@ def test_order_confirmation_full_path(browser, srv, tmp_path):
     pg.wait_for_selector('button[data-a="docMarkSent"]')
     pg.click('button[data-a="docMarkSent"]')
     pg.wait_for_selector('button[data-a="docReopen"]')
-    pg.select_option('[data-change="docStatus"]', "paid")
-    _wait_toast(pg, "Status: paid")
+    pg.click('button[data-a="docMarkPaid"]')
+    pg.wait_for_selector("#f_paid_date")
+    pg.click("#m-save")
+    _wait_toast(pg, "Marked as paid")
 
     # the contract is ready to close on the project page and in Planning
     contract = httpx.get(srv.base + "/api/contracts", headers=h).json()[0]
