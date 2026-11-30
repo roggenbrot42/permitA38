@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
-from tests.web.test_impressum_prefill import Server, chromium  # noqa: E402,F401  (shared harness)
+from tests.web.test_impressum_prefill import Server  # noqa: E402  (shared harness)
 
 
 @pytest.fixture

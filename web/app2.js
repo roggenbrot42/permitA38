@@ -279,7 +279,7 @@ PAGES.doc = async (coll, id) => {
     if (!rec) { DOC = null; return `<div class="card"><h2>Not found</h2><p class="muted">This ${kindName} does not exist (any more).</p><a href="#/sales/${coll}">← Back to ${kindName}s</a></div>`; }
     DOC = { coll, ...rec, lines: rec.lines || [] };
   }
-  const d = DOC, isFinal = d.status === 'final', locked = d.number && d.status !== 'draft' && !isFinal, isNew = !d.id;
+  const d = DOC, isFinal = d.status === 'final', locked = d.number && d.status !== 'draft' && !isFinal;
   let nextNoHTML = '';
   if (isOffer && d.id && d.number) await loadClosing();
   if (d.status === 'draft' && !d.number && can('settings', 'write') && scopeOf('settings') === 'all') {
