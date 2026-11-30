@@ -387,11 +387,13 @@ A.docFinalize = async () => {
   let r;
   try { r = await api('POST', url); }
   catch (e) {
-    // numbering.date_order: the draft is dated before the last issued invoice; offer to move the date (message: "... is before <number> (<date>); ...")
-    const m = e.status === 409 && e.data?.code === 'numbering.date_order' && /is before (\S+) \((\d{4}-\d{2}-\d{2})\)/.exec(e.message);
-    if (!m) throw e;
-    const nd = m[2] > todayISO() ? m[2] : todayISO();
-    if (!confirm(`The invoice date is before the last issued invoice (${m[1]}, ${m[2]}). Set the date to ${nd} and finalize?`)) return;
+    // numbering.date_order, side "before": the draft is dated before an issued invoice; offer to move the date to suggested_date.
+    // Side "after" or missing fields: the error toast with the message. Only the structured body fields are read, never the message.
+    const d = e.data;
+    const ok = e.status === 409 && d?.code === 'numbering.date_order' && d.side === 'before' && d.bound_number && d.bound_date && d.suggested_date;
+    if (!ok) throw e;
+    const nd = d.suggested_date;
+    if (!confirm(`The invoice date is before the last issued invoice (${d.bound_number}, ${d.bound_date}). Set the date to ${nd} and finalize?`)) return;
     const inp = $('#d_date'); if (inp) inp.value = nd; else DOC.date = nd;
     await persistDoc();
     r = await api('POST', url);

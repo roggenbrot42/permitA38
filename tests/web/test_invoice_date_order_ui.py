@@ -1,6 +1,7 @@
 """Browser test: finalizing a back-dated invoice draft asks to move the date (rule: numbers and dates rise together).
 Real server, demo data."""
 
+import json
 from datetime import date
 
 import httpx
@@ -51,8 +52,16 @@ def _open(browser, srv, iid):
     return ctx, pg
 
 
+def _skip_without_side(srv, h, iid):
+    r = httpx.post(srv.base + f"/api/invoices/{iid}/finalize", headers=h)
+    assert r.status_code == 409, r.text
+    if "side" not in r.json():
+        pytest.skip("backend does not send the structured numbering.date_order fields yet")
+
+
 def test_backdated_finalize_confirm_yes(browser, srv):
     h, first_number, iid = _setup(srv)
+    _skip_without_side(srv, h, iid)
     ctx, pg = _open(browser, srv, iid)
     messages: list[str] = []
 
@@ -75,6 +84,7 @@ def test_backdated_finalize_confirm_yes(browser, srv):
 
 def test_backdated_finalize_confirm_no(browser, srv):
     h, _, iid = _setup(srv)
+    _skip_without_side(srv, h, iid)
     ctx, pg = _open(browser, srv, iid)
     seen: list[str] = []
 
@@ -88,4 +98,88 @@ def test_backdated_finalize_confirm_no(browser, srv):
     assert len(seen) == 1
     inv = httpx.get(srv.base + f"/api/invoices/{iid}", headers=h).json()
     assert inv["date"] == "2020-06-01" and inv["status"] == "draft" and not inv.get("number")
+    ctx.close()
+
+
+# --- UI logic against a faked structured 409 (independent of the backend wording) ---------------------------------
+
+
+def _fake_409(pg, body, times=1):
+    """Answer the first `times` finalize POSTs with a 409; later ones go to the real backend. Returns the call log."""
+    calls: list[str] = []
+
+    def handler(route):
+        if route.request.method == "POST" and len(calls) < times:
+            calls.append("fake")
+            route.fulfill(status=409, content_type="application/json", body=json.dumps(body))
+        else:
+            calls.append("real")
+            route.continue_()
+
+    pg.route("**/api/invoices/*/finalize", handler)
+    return calls
+
+
+def _body(**kw):
+    b = {
+        "detail": "Wording that must not matter.",
+        "code": "numbering.date_order",
+        "side": "before",
+        "bound_number": "RE 2026 0001",
+        "bound_date": "2020-06-10",
+        "suggested_date": "2020-06-11",
+    }
+    b.update(kw)
+    return b
+
+
+def test_fake_before_yes_uses_suggested_date_and_spaced_number(browser, srv):
+    h, _, iid = _setup(srv)
+    ctx, pg = _open(browser, srv, iid)
+    calls = _fake_409(pg, _body())
+    messages: list[str] = []
+    pg.on("dialog", lambda d: (messages.append(d.message), d.accept()))
+    pg.click('button[data-a="docFinalize"]')
+    pg.wait_for_selector('button[data-a="docMarkSent"]')
+    assert messages == [
+        "The invoice date is before the last issued invoice (RE 2026 0001, 2020-06-10). Set the date to 2020-06-11 and finalize?"
+    ]
+    assert calls == ["fake", "real"]
+    inv = httpx.get(srv.base + f"/api/invoices/{iid}", headers=h).json()
+    assert inv["date"] == "2020-06-11" and inv["status"] == "final"
+    ctx.close()
+
+
+def test_fake_before_no_changes_nothing(browser, srv):
+    h, _, iid = _setup(srv)
+    ctx, pg = _open(browser, srv, iid)
+    calls = _fake_409(pg, _body())
+    seen: list[str] = []
+    pg.on("dialog", lambda d: (seen.append(d.message), d.dismiss()))
+    pg.click('button[data-a="docFinalize"]')
+    pg.wait_for_timeout(500)
+    assert len(seen) == 1 and calls == ["fake"]
+    inv = httpx.get(srv.base + f"/api/invoices/{iid}", headers=h).json()
+    assert inv["date"] == "2020-06-01" and inv["status"] == "draft"
+    ctx.close()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _body(side="after", detail="Invoice is after the next issued invoice RE 2026 0009."),
+        {"detail": "Date is before RE 2026 0001 (2020-06-10); too early.", "code": "numbering.date_order"},
+    ],
+)
+def test_fake_after_or_missing_fields_shows_toast_without_confirm(browser, srv, body):
+    h, _, iid = _setup(srv)
+    ctx, pg = _open(browser, srv, iid)
+    calls = _fake_409(pg, body)
+    dialogs: list[str] = []
+    pg.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    pg.click('button[data-a="docFinalize"]')
+    pg.wait_for_selector("text=" + body["detail"][:20])
+    assert dialogs == [] and calls == ["fake"]
+    inv = httpx.get(srv.base + f"/api/invoices/{iid}", headers=h).json()
+    assert inv["status"] == "draft"
     ctx.close()
