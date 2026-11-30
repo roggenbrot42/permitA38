@@ -197,6 +197,24 @@ issued invoice.
   in the 0.5 spec, not here.
 - This section is tracked as an issue in the 0.5.0-alpha.1 milestone.
 
+## F. "Invoice" button on the projects overview (maintainer request 2026-11-30)
+
+- `#/projects` (`PAGES.projects` in `web/app2.js`): the *Unbilled* cell of a **customer** project with
+  `unbilled_revenue > 0` gets a small button **Invoice** (`data-a="invoiceProject"`, `data-id=<project id>`). It is
+  shown only with the right `can('invoices', 'write')`. The click must not open the row, so stop propagation: the row
+  is `class="click" data-href`.
+- The project page (`PAGES.project`) gets the same button in its head next to *Edit*, under the same conditions
+  (`r.unbilled_revenue > 0`).
+- Action: `POST /api/invoices/from-time` with `{project_id}` (customer and dates empty; the server takes the
+  project's customer and every unbilled billable entry). On success go to `#/doc/invoices/<id>` (a draft). On error
+  show the server message as an error toast.
+- No backend change: the route already takes `project_id`.
+- Browser test `tests/web/test_project_invoice_ui.py`:
+  - a customer project with unbilled time shows the button; the click opens a draft invoice with one line per task and
+    rate;
+  - afterwards the button is gone (the time is billed);
+  - an internal project never shows it.
+
 ## E. Work packages
 
 | WP | Agent | Files | Content |
@@ -204,7 +222,8 @@ issued invoice.
 | P1 PDF | implementer | `permita38/core/pdf.py`, `permita38/core/documents.py`, `tests/backend/test_pdf_logo.py`, `tests/backend/test_invoice_stamp.py` | A1, A2, A4, B4 and its PDF tests |
 | P2 backend | implementer | `permita38/core/models.py`, `permita38/core/service/sales.py`, `permita38/core/service/records.py`, `permita38/api/routers/sales.py`, `tests/backend/test_invoice_final.py`, `api/openapi.json` | B1, B5 backend (transitions, reopen) |
 | P3 money sites | implementer (after P2) | `permita38/core/calc.py`, `permita38/core/service/procurement.py`, `permita38/core/service/integrity.py`, plus at most 2 more sites found by the grep, `tests/backend/test_invoice_final_money.py` | B2 |
-| P4 web | implementer (after P2) | `web/app2.js`, `web/app.js`, `web/style.css`, `tests/web/test_invoice_final_ui.py`, `docs/numbering.md`, `docs/tax-adviser-review.md` | B3, C |
+| P4 web | implementer (after P2) | `web/app2.js`, `web/app.js`, `web/style.css`, `tests/web/test_invoice_final_ui.py`, `tests/web/test_project_invoice_ui.py` | B3, F |
+| P4d docs | implementer-small | `docs/numbering.md`, `docs/tax-adviser-review.md` | C |
 | P5 models | implementer (after P2 and P3) | the three randomized and e2e model files of B5 | B5 models |
 
 CHANGELOG and the integration are done by the architect.
