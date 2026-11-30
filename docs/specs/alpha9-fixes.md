@@ -409,6 +409,48 @@ definitions where they differ.
   - Browser (`tests/web/test_invoice_date_order_ui.py`): the confirm uses the body fields, a number with spaces
     (pattern `RE {year} {n:04d}`) works, and a side `after` 409 shows the toast.
 
+## W. Step buttons instead of the status select (maintainer, 2026-11-30)
+
+The *Set status…* select disappears from the invoice editor and the order-confirmation editor. Each process gets two
+step buttons, **Back** (left) and **Next** (right, primary), and a separate **Cancel**. Offers keep their select
+(accepted/rejected is a decision, not a step). Labels name the target step. A button that has no step in the current
+state is not shown.
+
+**Invoice**
+
+| Status | Back | Next | Cancel |
+|---|---|---|---|
+| draft (no number) | – | *Finalize & number* (existing) | – (*Delete draft* stays) |
+| final (not sent) | – | **Mark as sent** | yes |
+| sent | **← Back to not sent…** (boss only; the existing reopen with reason) | **Mark as paid** | yes |
+| paid | **← Mark unpaid** (PUT `sent`, clears `paid_date`) | – | – |
+| cancelled | **← Back to not sent…** (boss only; reopen) | – | – |
+
+- **Mark as paid:** a small form with *Paid on* (date, default today, required), then PUT `status: "paid"` and
+  `paid_date`.
+- **Mark unpaid:** asks a confirm(), then PUTs `status: "sent"` and `paid_date: null`.
+- **Cancel:** a `danger` button. Its confirm reads: `Cancel invoice <number>? It keeps its number; the PDF is stamped
+  STORNIERT.` Yes → PUT `status: "cancelled"`. A paid invoice cannot be cancelled from the UI; it must be marked unpaid
+  first.
+
+**Order confirmation**
+
+| Status | Back | Next | Cancel |
+|---|---|---|---|
+| draft | – | *Finalize & number* | – (*Delete draft*) |
+| final | – | **Mark as sent** | yes |
+| sent | – | – | yes |
+| cancelled | **← Undo cancel** (PUT `sent`; the server's R1.3 rules decide) | – | – |
+
+- The server is unchanged; all transitions already exist. Errors show as toasts.
+- Write actions go into `WRITE_ACTIONS`, e.g. `docMarkPaid`, `docMarkUnpaid`, `docCancel` and `docUndoCancel`.
+- The banner texts stay.
+- **Tests:**
+  - `tests/web/test_invoice_steps_ui.py`: every row of both tables, the buttons shown, the result and the hidden
+    select;
+  - update browser tests and the random user journeys that used `[data-change="docStatus"]` on invoices or order
+    confirmations.
+
 ## E. Work packages
 
 | WP | Agent | Files | Content |
