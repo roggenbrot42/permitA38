@@ -339,6 +339,22 @@ def _png_parse(data):
     return ihdr, b"".join(idat), plte, trns
 
 
+def _crop_transparent(colour, alpha, w, h, bpp):
+    """Crop the border rows/columns whose alpha is entirely 0; a fully transparent image is kept as it is."""
+    if not any(alpha):
+        return colour, alpha, w, h
+    rows = [y for y in range(h) if any(alpha[y * w : (y + 1) * w])]
+    top, bottom = rows[0], rows[-1] + 1
+    cols = [x for x in range(w) if any(alpha[top * w + x : bottom * w : w])]
+    left, right = cols[0], cols[-1] + 1
+    if (left, top, right, bottom) == (0, 0, w, h):
+        return colour, alpha, w, h
+    nw = right - left
+    a = b"".join(alpha[y * w + left : y * w + right] for y in range(top, bottom))
+    c = b"".join(colour[(y * w + left) * bpp : (y * w + right) * bpp] for y in range(top, bottom))
+    return c, a, nw, bottom - top
+
+
 def _png_decode(data):
     parsed = _png_parse(data)
     if parsed is None:
@@ -411,6 +427,8 @@ def _png_decode(data):
         colour = bytes(rgb)
         space = b"/DeviceRGB"
         alpha = bytes(pix[3::4])
+    if alpha is not None:
+        colour, alpha, w, h = _crop_transparent(colour, alpha, w, h, 3 if space == b"/DeviceRGB" else 1)
     smask = None
     if alpha is not None and alpha.count(255) != len(alpha):
         smask = zlib.compress(alpha, 6)
@@ -537,8 +555,10 @@ class Pdf:
             i += seg
         return None
 
-    def _place(self, rec, x, y, max_w, max_h):
+    def _place(self, rec, x, y, max_w, max_h, align="l"):
         k = min(max_w / rec["w"], max_h / rec["h"])
+        if align == "r":
+            x = x + max_w - rec["w"] * k
         self.images.append(rec)
         n = len(self.images)
         self.cur.append(
@@ -549,7 +569,7 @@ class Pdf:
         )
         return True
 
-    def jpeg(self, data, x, y, max_w, max_h):
+    def jpeg(self, data, x, y, max_w, max_h, align="l"):
         """Place a JPEG; returns False if the data is not a readable JPEG."""
         info = self._jpeg_info(data)
         if info is None:
@@ -560,21 +580,21 @@ class Pdf:
             return False
         decode = b" /Decode [1 0 1 0 1 0 1 0]" if nf == 4 and adobe else b""
         rec = {"data": data, "w": w, "h": h, "space": space, "filter": b"/DCTDecode", "decode": decode, "smask": None}
-        return self._place(rec, x, y, max_w, max_h)
+        return self._place(rec, x, y, max_w, max_h, align)
 
-    def png(self, data, x, y, max_w, max_h):
+    def png(self, data, x, y, max_w, max_h, align="l"):
         """Place a PNG (transparency becomes a soft mask); False if unsupported. Never raises."""
         rec = _png_record(data)
         if rec is None:
             return False
-        return self._place(rec, x, y, max_w, max_h)
+        return self._place(rec, x, y, max_w, max_h, align)
 
-    def image(self, data, x, y, max_w, max_h):
+    def image(self, data, x, y, max_w, max_h, align="l"):
         """Place a JPEG or PNG logo, chosen by its magic bytes; False for anything else."""
         if data[:8] == _PNG_SIG:
-            return self.png(data, x, y, max_w, max_h)
+            return self.png(data, x, y, max_w, max_h, align)
         if data[:2] == b"\xff\xd8":
-            return self.jpeg(data, x, y, max_w, max_h)
+            return self.jpeg(data, x, y, max_w, max_h, align)
         return False
 
     def output(self):
