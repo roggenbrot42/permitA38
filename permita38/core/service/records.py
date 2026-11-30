@@ -154,7 +154,9 @@ class RecordService:
         if coll in PROJECT_CUSTOMER_COLLECTIONS:
             self._check_not_internal(data, old)
             check_project_customer(self.store, data, old)
-        if coll in ("offers", "invoices"):
+        if coll in _DOCUMENT_COLLECTIONS:
+            if coll == "invoices" and data.get("po_attachment"):
+                raise ServiceError(422, "Invoices carry the PO number only.")
             check_billable_project(self.store, data, old)
             self._check_vat_rates(data.get("vat_rate"), *(ln.get("vat") for ln in data.get("lines") or []))
             data = self.prepare_document(data, old, coll)
@@ -298,45 +300,59 @@ class RecordService:
         if abs(net) > Decimal(str(MAX_MONEY)):
             raise ServiceError(422, "The document total is unrealistically large")
 
-    def _check_invoice_transition(self, old: dict, doc: dict) -> None:
-        """Status and date rules of an existing invoice (draft -> final -> sent/paid/cancelled; back only via reopen)."""
+    def _check_invoice_transition(self, old: dict, doc: dict, coll: str = "invoices") -> None:
+        """Status and date rules of an existing invoice (draft -> final -> sent/paid/cancelled; back only via reopen).
+
+        An order confirmation follows the same rules without ``paid``, reopen and the invoice date-order rule N."""
+        oc = coll == "order_confirmations"
+        word = "order confirmation" if oc else "invoice"
         old_status = old.get("status") or "draft"
         new_status = doc.get("status") or old_status
         if new_status in ("accepted", "rejected"):
-            raise ServiceError(422, "Invoices cannot be accepted or rejected.")
+            raise ServiceError(
+                422,
+                "Invoices cannot be accepted or rejected."
+                if not oc
+                else "An order confirmation cannot be accepted or rejected.",
+            )
+        if oc and new_status == "paid":
+            raise ServiceError(422, "An order confirmation cannot be paid.")
         if not old.get("number"):
             # only an unnumbered draft is forced to draft; legacy unnumbered sent/paid/cancelled keep their status
             doc["status"] = "draft" if old_status == "draft" else old_status
             return
         doc["status"] = new_status
         if new_status == "final" and old_status not in ("final", "draft"):  # a legacy numbered draft counts as final
+            if oc:
+                raise ServiceError(409, "A sent or cancelled order confirmation cannot go back to not sent.")
             raise ServiceError(409, 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).')
         if new_status == "draft" and old_status != "draft":
-            raise ServiceError(409, "A numbered invoice cannot go back to draft.")
+            raise ServiceError(409, f"A numbered {word} cannot go back to draft.")
         old_day, new_day = _parse_date(old.get("date")), _parse_date(doc.get("date"))
         if old_day and new_day and old_day != new_day:
             numbering = NumberingService(self.store)
-            period = numbering.date_change_allowed("invoices", old["number"], old_day, new_day)
+            period = numbering.date_change_allowed(coll, old["number"], old_day, new_day)
             if period:
                 raise ServiceError(
                     409,
-                    f"The number {old['number']} belongs to {period}; keep the date in that period or cancel the invoice.",
+                    f"The number {old['number']} belongs to {period}; keep the date in that period or cancel the {word}.",
                 )
-            msg = numbering.date_order_violation("invoices", old["number"], new_day, old.get("id"))
+            msg = numbering.date_order_violation(coll, old["number"], new_day, old.get("id"))  # invoices only
             if msg:
                 raise ServiceError(409, msg, body={"code": "numbering.date_order"})
 
     def prepare_document(self, doc: dict, old: dict | None, coll: str = "invoices") -> dict:
-        coll_is_invoice = coll == "invoices"
         st = effective_settings(self.store.settings())
         if coll == "offers" and doc.get("status") == "final":
             raise ServiceError(422, "Offers have no status final.")
+        if coll == "order_confirmations" and doc.get("status") in ("paid", "accepted", "rejected"):
+            raise ServiceError(422, f"An order confirmation cannot be {doc['status']}.")
         for k in _IMPORT_FIELDS:  # owned by the importer: a client can neither forge nor drop them
             doc.pop(k, None)
         if old:
             doc["number"] = old.get("number")  # numbers are only assigned via finalize
-            if coll_is_invoice:
-                self._check_invoice_transition(old, doc)
+            if coll in ("invoices", "order_confirmations"):
+                self._check_invoice_transition(old, doc, coll)
             elif not doc.get("status"):
                 doc["status"] = old.get("status") or "draft"
             for k in _IMPORT_FIELDS:
@@ -381,6 +397,7 @@ class RecordService:
             (count("entries"), "time entry", "time entries"),
             (count("contracts"), "contract", "contracts"),
             (count("offers"), "offer", "offers"),
+            (count("order_confirmations"), "order confirmation", "order confirmations"),
             (count("invoices"), "invoice", "invoices"),
             (count("expenses"), "expense", "expenses"),
             (count("incoming_offers"), "incoming offer", "incoming offers"),
@@ -405,6 +422,10 @@ class RecordService:
         if coll == "invoices" and old.get("number"):  # gapless numbering: a numbered invoice is cancelled, not deleted
             raise ServiceError(
                 409, "A numbered invoice cannot be deleted; cancel it instead (keeps the numbers gapless)"
+            )
+        if coll == "order_confirmations" and old.get("number"):
+            raise ServiceError(
+                409, "A numbered order confirmation cannot be deleted; cancel it instead (keeps the numbers gapless)"
             )
         sc = _scope(me, coll, "write")
         if sc != Scope.ALL:
@@ -439,7 +460,10 @@ class RecordService:
         return [{"id": u["id"], "name": u.get("name"), "role": rights.normalize_role(u.get("role"))} for u in users]
 
 
-_PROJECT_REF_COLLECTIONS = frozenset({"entries", "contracts", "offers", "invoices", "tasks", "expenses"})
+_PROJECT_REF_COLLECTIONS = frozenset(
+    {"entries", "contracts", "offers", "order_confirmations", "invoices", "tasks", "expenses"}
+)
+_DOCUMENT_COLLECTIONS = ("offers", "invoices", "order_confirmations")
 _ENTRY_BILLING_FIELDS = ("rate", "invoice_id")
 _MEMBER_PROJECT_KEYS = ("id", "name", "color", "status", "customer_id", "kind")
 

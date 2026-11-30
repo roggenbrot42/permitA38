@@ -718,6 +718,15 @@ class ReopenIn(v.CheckedBody):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
+class OrderIn(v.CheckedBody):
+    """The customer's purchase order (PO) recorded on an offer."""
+
+    model_config = ConfigDict(extra="forbid")
+    po_number: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    po_date: v.ISODate
+    po_attachment: v.OptAttachment = None
+
+
 class DocumentIn(v.StrictRecord):
     """An offer or an invoice."""
 

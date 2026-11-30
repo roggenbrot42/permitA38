@@ -49,7 +49,7 @@ class SalesService:
                 if msg:  # raising inside the transaction gives the number back
                     raise ServiceError(409, msg, body={"code": "numbering.date_order"})
             if doc.get("status", "draft") == "draft":
-                doc["status"] = "final" if coll == "invoices" else "sent"
+                doc["status"] = "final" if coll in ("invoices", "order_confirmations") else "sent"
             if coll == "invoices" and not doc.get("due_date"):
                 doc["due_date"] = (base + timedelta(days=int(st["payment_days"]))).isoformat()
             if coll == "offers" and not doc.get("valid_until"):
@@ -101,6 +101,8 @@ class SalesService:
 
     def _accept_offer(self, rid: str) -> dict:
         o = self._get("offers", rid)
+        if self.store.find("contracts", offer_id=rid):
+            raise ServiceError(409, "The contract for this offer already exists.")
         o["status"] = "accepted"
         o = self.store.save("offers", o)
         plan = o.get("plan") or {}
@@ -159,9 +161,81 @@ class SalesService:
             out["contract"] = self.store.save("contracts", c)
         return out
 
+    def _live_order_confirmation(self, offer_id: str) -> dict | None:
+        """The offer's order confirmation that is not cancelled (a draft or a numbered one), if any."""
+        found = [d for d in self.store.find("order_confirmations", offer_id=offer_id) if d.get("status") != "cancelled"]
+        return found[0] if found else None
+
+    def record_order(self, rid: str, po_number: str, po_date: str, po_attachment: str | None) -> dict:
+        """Store the customer's PO on a sent or accepted offer; a sent offer becomes accepted (the deal is won)."""
+        with self.store.transaction():
+            o = self._get("offers", rid)
+            if not o.get("number") or o.get("status") not in ("sent", "accepted"):
+                raise ServiceError(409, "Finalize and send the offer first.")
+            oc = self._live_order_confirmation(rid)
+            if oc and oc.get("number"):
+                raise ServiceError(409, f"The order confirmation {oc['number']} quotes this PO; cancel it first.")
+            if po_attachment and self.store.attachment_path(po_attachment) is None:
+                raise ServiceError(422, "Unknown attachment")
+            o["po_number"], o["po_date"] = po_number, po_date
+            if po_attachment:
+                o["po_attachment"] = po_attachment
+            else:
+                o.pop("po_attachment", None)
+            if o["status"] == "sent":
+                o["status"] = "accepted"
+            return self.store.save("offers", o)
+
+    def offer_to_order_confirmation(self, rid: str) -> dict:
+        with self.store.transaction():
+            o = self._get("offers", rid)
+            if not o.get("po_number"):
+                raise ServiceError(409, "Record the customer's order (PO) first.")
+            oc = self._live_order_confirmation(rid)
+            if oc:
+                raise ServiceError(409, f"The order confirmation {oc.get('number') or 'draft'} already exists.")
+            if o.get("project_id") and not self.store.get("projects", o["project_id"]):
+                raise ServiceError(422, "The offer's project no longer exists; set another project on the offer first.")
+            keys = (
+                "customer_id",
+                "project_id",
+                "lines",
+                "template_id",
+                "vat_rate",
+                "language",
+                "title",
+                "reference",
+                "po_number",
+                "po_date",
+                "po_attachment",
+            )
+            doc = {k: o[k] for k in keys if o.get(k) is not None}
+            doc.update(date=date.today().isoformat(), offer_id=rid)
+            plan = o.get("plan") or {}
+            if plan.get("start"):
+                doc["service_from"] = plan["start"]
+            if plan.get("end"):
+                doc["service_to"] = plan["end"]
+            check_project_customer(self.store, doc, None)
+            check_billable_project(self.store, doc, None)
+            return self.store.save(
+                "order_confirmations", self.records.prepare_document(doc, None, "order_confirmations")
+            )
+
     def offer_to_invoice(self, rid: str) -> dict:
         o = self._get("offers", rid)
-        keys = ("customer_id", "project_id", "lines", "template_id", "vat_rate", "language", "title", "reference")
+        keys = (
+            "customer_id",
+            "project_id",
+            "lines",
+            "template_id",
+            "vat_rate",
+            "language",
+            "title",
+            "reference",
+            "po_number",
+            "po_date",
+        )
         if o.get("project_id") and not self.store.get("projects", o["project_id"]):
             raise ServiceError(422, "The offer's project no longer exists; set another project on the offer first.")
         inv = {k: o[k] for k in keys if o.get(k) is not None}
@@ -226,6 +300,10 @@ class SalesService:
         if project_id:
             inv["project_id"] = project_id
         inv = {k: v for k, v in inv.items() if v is not None}
+        offer = self.store.get("offers", proj["offer_id"]) if proj and proj.get("offer_id") else None
+        for k in ("po_number", "po_date"):  # the customer's order of the project's offer is printed on its invoices
+            if offer and offer.get(k):
+                inv[k] = offer[k]
         check_project_customer(self.store, inv, None)
         with self.store.transaction():  # the invoice and the "billed" marks on the entries succeed or fail together
             inv = self.store.save("invoices", self.records.prepare_document(inv, None))
