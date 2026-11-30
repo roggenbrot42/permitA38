@@ -49,14 +49,21 @@ def _banner(pg):
 
 def test_banner_counts_final_invoices_of_earlier_periods(browser, srv):
     h = {"Authorization": "Bearer " + srv.token}
-    t = date.today()
+    ctx, pg = _page(browser, srv)
+    errors: list[str] = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(srv.base + "/")
+    # "today" is the date the browser reports, not the machine date of the test process
+    t = date.fromisoformat(
+        pg.evaluate(
+            "(() => { const d = new Date(); const p = n => String(n).padStart(2, '0');"
+            " return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; })()"
+        )
+    )
     # the first of this month is never "past"; the day before it always is (earlier month, maybe earlier year)
     prev = date.fromordinal(t.replace(day=1).toordinal() - 1)
     iid = _final(srv, h, prev.isoformat())
     _final(srv, h, t.isoformat())  # this month: no warning
-    ctx, pg = _page(browser, srv)
-    errors: list[str] = []
-    pg.on("pageerror", lambda e: errors.append(str(e)))
 
     pg.goto(srv.base + f"/#/doc/invoices/{iid}")
     pg.wait_for_selector('button[data-a="docMarkSent"]')
@@ -88,8 +95,13 @@ def test_banner_counts_final_invoices_of_earlier_periods(browser, srv):
 
 def test_no_banner_without_late_invoices(browser, srv):
     h = {"Authorization": "Bearer " + srv.token}
-    _final(srv, h, date.today().isoformat())
     ctx, pg = _page(browser, srv)
+    pg.goto(srv.base + "/")
+    today = pg.evaluate(
+        "(() => { const d = new Date(); const p = n => String(n).padStart(2, '0');"
+        " return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; })()"
+    )
+    _final(srv, h, today)
     pg.goto(srv.base + "/#/sales/invoices")
     pg.wait_for_selector("text=Offers & Invoices")
     assert _banner(pg).count() == 0

@@ -188,11 +188,17 @@ class NumberingService:
     def date_change_allowed(self, coll: str, number: str, old_date: date, new_date: date) -> str | None:
         """The period text (e.g. "2026-03") when moving a numbered document from ``old_date`` to ``new_date`` would leave
         the number's period; None when the move is fine (number not in the current pattern, or still consistent)."""
-        pattern = self._pattern(self.config(coll))
+        cfg = self.config(coll)
+        try:
+            pattern = self._pattern(cfg)
+        except ServiceError:  # a broken stored pattern never blocks a date edit
+            return None
         if pattern.match(number) is None or not pattern.date_consistent(number, old_date):
             return None
         if pattern.date_consistent(number, new_date):
-            return None
+            if period_key(cfg.reset, old_date) == period_key(cfg.reset, new_date):
+                return None
+            return period_key(cfg.reset, old_date)  # YYYY (yearly) or YYYY-MM (monthly)
         if pattern.has("month"):
             has_year = pattern.has("year") or pattern.has("yy")
             return f"{old_date.year:04d}-{old_date.month:02d}" if has_year else f"month {old_date.month:02d}"
@@ -223,7 +229,10 @@ class NumberingService:
         if coll != "invoices":
             return None
         cfg = self.config(coll)
-        pattern = self._pattern(cfg)
+        try:
+            pattern = self._pattern(cfg)
+        except ServiceError:  # a broken stored pattern never blocks a date edit
+            return None
         n = pattern.match(number)
         if n is None or not pattern.date_consistent(number, day):
             return None
