@@ -13,5 +13,7 @@ routers = [router]
 
 
 @router.get("/contracts/closing", summary="value, invoiced, open and readiness to close per confirmed contract")
-def closing(_: Annotated[dict, Needs("contracts")], services: ServicesDep) -> dict[str, dict]:
+def closing(
+    _: Annotated[dict, Needs("contracts")], __: Annotated[dict, Needs("invoices")], services: ServicesDep
+) -> dict[str, dict]:
     return contract_closing.closing(services.store)

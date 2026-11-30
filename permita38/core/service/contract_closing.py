@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 
 from permita38.core import calc
 from permita38.core.money import dec, q2
 from permita38.core.repository import Repository
 from permita38.core.service.planner.cover import _weekly_demand
-from permita38.core.service.planner.load import NOT_INVOICED, _hours, _invoiced, _rate
+from permita38.core.service.planner.load import NOT_INVOICED, _hours, _rate
 from permita38.core.service.planner.model import Item
 from permita38.core.settings import effective_settings
 
@@ -52,36 +53,60 @@ def _value(item: Item) -> Decimal | None:
     return q2(dec(round(promised, 6)) * item.rate)
 
 
+GRACE = timedelta(days=60)  # the final invoice is made after the work ended (R1.5)
+
+
+def _attribute(
+    store: Repository, settings: dict, items: list[Item], offer_ids: dict[str, str | None]
+) -> tuple[dict[str, Decimal], dict[str, list[str]]]:
+    """Net and statuses of the invoices (draft and cancelled ones are ignored) per contract.
+
+    An invoice counts for contract C when it names C's offer (`offer_id` on both), else when it is on C's project and
+    its `service_to` (else `date`) lies in [C.start, C.end + 60 days]; the earliest-ending such contract wins.
+    """
+    by_offer: dict[str, Item] = {}
+    by_project: dict[str, list[Item]] = {}
+    for it in sorted(items, key=lambda c: (c.end, c.start, c.id)):
+        offer = offer_ids.get(it.id)
+        if offer:
+            by_offer.setdefault(offer, it)
+        if it.project_id:
+            by_project.setdefault(it.project_id, []).append(it)
+    net: dict[str, Decimal] = {}
+    statuses: dict[str, list[str]] = {}
+    for inv in store.list("invoices"):
+        if inv.get("status") in NOT_INVOICED:
+            continue
+        target = by_offer.get(inv.get("offer_id") or "")
+        if target is None:
+            day = calc.d(inv.get("service_to")) or calc.d(inv.get("date"))
+            if day is None:
+                continue
+            target = next(
+                (c for c in by_project.get(inv.get("project_id") or "", []) if c.start <= day <= c.end + GRACE),
+                None,
+            )
+        if target is None:
+            continue
+        net[target.id] = net.get(target.id, Decimal(0)) + q2(dec(calc.invoice_amounts(inv, settings)["net"]))
+        statuses.setdefault(target.id, []).append(inv.get("status") or "")
+    return net, statuses
+
+
 def closing(store: Repository) -> dict[str, dict]:
     ctx = calc.context(store)
     settings = effective_settings(ctx["settings"])
     items: list[Item] = []
-    for c in store.list("contracts"):
-        if (c.get("status") or "confirmed") != "confirmed" or not c.get("id"):
-            continue
+    contracts = [c for c in store.list("contracts") if (c.get("status") or "confirmed") == "confirmed" and c.get("id")]
+    for c in contracts:
         it = _item(c, ctx["projects"], ctx["customers"], settings.get("default_rate"))
         if it:
             items.append(it)
-    invoiced = _invoiced(store, settings, items)
-    # statuses of the invoices attributed to each contract (same attribution as _invoiced)
-    by_project: dict[str, list[Item]] = {}
-    for it in sorted(items, key=lambda c: (c.end, c.start, c.id)):
-        if it.project_id:
-            by_project.setdefault(it.project_id, []).append(it)
-    statuses: dict[str, list[str]] = {}
-    for inv in store.list("invoices"):
-        if inv.get("status") in NOT_INVOICED or inv.get("project_id") not in by_project:
-            continue
-        day = calc.d(inv.get("date"))
-        if day is None:
-            continue
-        target = next((c for c in by_project[inv["project_id"]] if c.start <= day <= c.end), None)
-        if target:
-            statuses.setdefault(target.id, []).append(inv.get("status") or "")
+    paid_net, statuses = _attribute(store, settings, items, {c["id"]: c.get("offer_id") for c in contracts})
     out: dict[str, dict] = {}
     for it in items:
         value = _value(it)
-        paid = invoiced.get(it.id, Decimal(0))
+        paid = paid_net.get(it.id, Decimal(0))
         sts = statuses.get(it.id, [])
         all_paid = bool(sts) and all(s == "paid" for s in sts)
         open_ = (value or Decimal(0)) - paid
