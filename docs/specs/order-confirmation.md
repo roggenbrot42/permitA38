@@ -35,7 +35,7 @@ The sales sequence becomes:
   - **On an order confirmation:** a copy of the offer's PO.
   - **On an invoice:** a copy of the PO number and date. `po_attachment` stays empty on invoices.
 - Bounds:
-  - `po_number`: use the same validation primitive as `reference` (stripped, at most its length; non-empty when given).
+  - `po_number`: use the same validation primitive as `reference` (stored as typed, no silent trimming; at most its length; a blank value is refused).
   - `po_date`: `v.ISODate`.
   - `po_attachment`: the attachment-id primitive that `attachment` fields use elsewhere.
 - Add the fields to the strict `DocumentIn` and to the lenient response model.
