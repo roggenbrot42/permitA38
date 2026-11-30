@@ -261,10 +261,11 @@ def check_document(
     finalize: bool = False,
 ) -> list[dict]:
     out: list[dict] = []
-    kind = "invoice" if coll == "invoices" else "offer"
+    kind = {"invoices": "invoice", "order_confirmations": "order_confirmation"}.get(coll, "offer")
+    name = kind.replace("_", " ")
     d = _date(rec.get("date"))
     if _changed(old, rec, "date"):
-        out += _date_age(f"{kind}.date", f"The {kind} date", rec.get("date"), today, FUTURE_DOCUMENT_DAYS)
+        out += _date_age(f"{kind}.date", f"The {name} date", rec.get("date"), today, FUTURE_DOCUMENT_DAYS)
     for key, label, later in (
         ("due_date", "due date", "invoice"),
         ("paid_date", "payment date", "invoice"),
@@ -277,7 +278,7 @@ def check_document(
                     f"{kind}.{key}_before_date",
                     "warning",
                     key,
-                    f"The {label} {other.isoformat()} is before the {kind} date {d.isoformat()}.",
+                    f"The {label} {other.isoformat()} is before the {name} date {d.isoformat()}.",
                 )
             )
     sf = _date(rec.get("service_from"))
@@ -295,9 +296,9 @@ def check_document(
     net = net_of(rec)
     if lines:
         if net == 0:
-            out.append(_w(f"{kind}.total_zero", "warning", "lines", f"The {kind} total is 0.00."))
-        elif net < 0 and kind == "offer":
-            out.append(_w("offer.total_negative", "warning", "lines", "The offer total is negative."))
+            out.append(_w(f"{kind}.total_zero", "warning", "lines", f"The {name} total is 0.00."))
+        elif net < 0 and kind != "invoice":
+            out.append(_w(f"{kind}.total_negative", "warning", "lines", f"The {name} total is negative."))
         elif net < 0:
             out.append(_w("invoice.total_negative", "info", "lines", "The invoice total is negative (a credit note)."))
         for i, ln in enumerate(lines, 1):
@@ -337,7 +338,7 @@ def check_document(
                         f"{kind}.possible_duplicate",
                         "warning",
                         None,
-                        f"Another {kind} for this customer, with the same date and total, exists ({o.get('number') or 'draft'}).",
+                        f"Another {name} for this customer, with the same date and total, exists ({o.get('number') or 'draft'}).",
                         {"other_id": o.get("id")},
                     )
                 )
@@ -349,7 +350,7 @@ def check_document(
                 f"{kind}.total_outlier",
                 "warning",
                 "lines",
-                f"{net:,.2f} is more than {OUTLIER_FACTOR} times your usual {kind} ({med:,.2f}). A typo?",
+                f"{net:,.2f} is more than {OUTLIER_FACTOR} times your usual {name} ({med:,.2f}). A typo?",
                 {"median": float(med)},
             )
         )

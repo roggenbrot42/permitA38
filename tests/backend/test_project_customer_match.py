@@ -192,6 +192,7 @@ PLAN = {"start": "2026-03-02", "end": "2026-03-31", "hours_per_week": 10, "rate"
 def test_accept_offer_with_other_customer_project_is_refused(world):
     c = world["c"]
     off = _offer(c, customer_id=world["acme"], project_id=world["p_acme"], plan=PLAN).json()
+    assert c.post(f"/api/offers/{off['id']}/finalize").status_code == 200  # accept needs a numbered, sent offer
     _move_project(c, world["p_acme"], world["other"])  # legacy: the offer now mismatches its project
     before = c.get(f"/api/offers/{off['id']}").json()["status"]
     r = c.post(f"/api/offers/{off['id']}/accept")

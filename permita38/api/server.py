@@ -22,6 +22,7 @@ from .routers import (
     allocations,
     auth,
     calendars,
+    contract_closing,
     data_transfer,
     document_scans,
     files,
@@ -32,6 +33,7 @@ from .routers import (
     incoming_offers,
     numbering,
     planning,
+    po_read,
     receipts,
     records,
     sales,
@@ -75,6 +77,7 @@ def all_routers() -> list:
         numbering,
         imports,
         impressum,
+        contract_closing,
         records,
         calendars,
         trips,
@@ -82,6 +85,7 @@ def all_routers() -> list:
         tokens,
         receipts,
         document_scans,
+        po_read,
     )
     return [router for module in modules for router in module.routers]
 

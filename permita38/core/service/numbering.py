@@ -18,13 +18,25 @@ from datetime import date
 from typing import Callable
 
 from permita38.core.errors import ServiceError
-from permita38.core.numbering import MAX_NUMBER, Pattern, PatternError, parse_pattern, period_key, sorting_warnings
+from permita38.core.numbering import (
+    MAX_NUMBER,
+    Pattern,
+    PatternError,
+    SeriesEntry,
+    parse_pattern,
+    period_key,
+    series_bounds,
+    sorting_warnings,
+)
 from permita38.core.repository import Repository
 from permita38.core.settings import effective_settings
 
-TYPES = {"invoice": "invoices", "offer": "offers"}
+TYPES = {"invoice": "invoices", "offer": "offers", "order_confirmation": "order_confirmations"}
 PREVIEW_COUNT = 5
-_NUMBER_COLLECTIONS = ("invoices", "offers")
+_NUMBER_COLLECTIONS = ("invoices", "offers", "order_confirmations")
+#: the collections that can share one counter (``numbering_shared``); order confirmations always count on their own
+_SHARED_COLLECTIONS = ("invoices", "offers")
+_SETTING_KEYS = {"invoices": "invoice", "offers": "offer", "order_confirmations": "order_confirmation"}
 
 
 @dataclass(frozen=True)
@@ -41,7 +53,7 @@ def coll_for(doc_type: str) -> str:
         return doc_type
     if doc_type in TYPES:
         return TYPES[doc_type]
-    raise ServiceError(400, "Unknown document type; use invoice or offer")
+    raise ServiceError(400, "Unknown document type; use invoice, offer or order_confirmation")
 
 
 def _parse_date(value) -> date | None:
@@ -62,8 +74,9 @@ class NumberingService:
     def config(self, doc_type: str) -> NumberConfig:
         coll = coll_for(doc_type)
         st = effective_settings(self.store.settings())
-        key = "invoice" if coll == "invoices" else "offer"
-        return NumberConfig(coll, st[f"{key}_pattern"], st[f"{key}_reset"], bool(st.get("numbering_shared")))
+        key = _SETTING_KEYS[coll]
+        shared = bool(st.get("numbering_shared")) and coll in _SHARED_COLLECTIONS
+        return NumberConfig(coll, st[f"{key}_pattern"], st[f"{key}_reset"], shared)
 
     def _group(self, cfg: NumberConfig) -> str:
         return "shared" if cfg.shared else cfg.coll
@@ -73,7 +86,7 @@ class NumberingService:
 
     # ------------------------------------------------------------------ documents
     def _docs_in_scope(self, cfg: NumberConfig, period: str, reset: str) -> list[dict]:
-        colls = _NUMBER_COLLECTIONS if cfg.shared else (cfg.coll,)
+        colls = _SHARED_COLLECTIONS if cfg.shared else (cfg.coll,)
         out = []
         for c in colls:
             for doc in self.store.list(c):
@@ -185,6 +198,108 @@ class NumberingService:
             return "the date part of the number differs from the document date; the number counter is not moved"
         return None
 
+    def date_change_allowed(self, coll: str, number: str, old_date: date, new_date: date) -> str | None:
+        """The period text (e.g. "2026-03") when moving a numbered document from ``old_date`` to ``new_date`` would leave
+        the number's period; None when the move is fine (number not in the current pattern, or still consistent)."""
+        cfg = self.config(coll)
+        try:
+            pattern = self._pattern(cfg)
+        except ServiceError:  # a broken stored pattern never blocks a date edit
+            return None
+        if pattern.match(number) is None or not pattern.date_consistent(number, old_date):
+            return None
+        if pattern.date_consistent(number, new_date):
+            if period_key(cfg.reset, old_date) == period_key(cfg.reset, new_date):
+                return None
+            return period_key(cfg.reset, old_date)  # YYYY (yearly) or YYYY-MM (monthly)
+        if pattern.has("month"):
+            has_year = pattern.has("year") or pattern.has("yy")
+            return f"{old_date.year:04d}-{old_date.month:02d}" if has_year else f"month {old_date.month:02d}"
+        return f"{old_date.year:04d}" if pattern.has("year") else f"{old_date.year % 100:02d}"
+
+    def _series_entries(self, pattern: Pattern) -> dict[str, list[SeriesEntry]]:
+        """Series key -> (sequence number, date, number, id) of the invoices whose number the pattern produced and is
+        date-consistent for the invoice's own date. Numbers of other formats are ignored (docs/specs R3.1)."""
+        out: dict[str, list[SeriesEntry]] = {}
+        for d in self.store.list("invoices"):
+            number, day = d.get("number"), _parse_date(d.get("date"))
+            if not isinstance(number, str) or day is None:
+                continue
+            n = pattern.match(number)
+            key = pattern.series_key(number)
+            if n and key is not None and pattern.date_consistent(number, day):
+                out.setdefault(key, []).append((n, day, number, d.get("id")))
+        return out
+
+    def date_order_error(
+        self,
+        coll: str,
+        number: str,
+        day: date,
+        exclude_id: str | None = None,
+        *,
+        finalizing: bool = False,
+        old_day: date | None = None,
+    ) -> ServiceError | None:
+        """Invoice numbers and dates rise together (docs/specs/alpha9-fixes.md N, R3): a 409 ``ServiceError`` with
+        body ``code``/``side``/``bound_number``/``bound_date`` (and ``suggested_date`` when finalizing too early) when
+        an invoice ``number`` dated ``day`` lies outside the bounds of its series; None when fine or not applicable.
+        ``exclude_id`` is the invoice itself. ``old_day`` is the stored date of an edit: a move that is still outside
+        the bounds but strictly closer than ``old_day`` is accepted (R3.3). Only invoices are checked."""
+        if coll != "invoices":
+            return None
+        cfg = self.config(coll)
+        try:
+            pattern = self._pattern(cfg)
+        except ServiceError:  # a broken stored pattern never blocks a date edit
+            return None
+        n = pattern.match(number)
+        key = pattern.series_key(number)
+        if n is None or key is None or not pattern.date_consistent(number, day):
+            return None
+        lower, upper = series_bounds(self._series_entries(pattern).get(key, []), n, exclude_id)
+        before = lower is not None and day < lower[1]
+        after = upper is not None and day > upper[1]
+        if not before and not after:
+            return None
+        if old_day is not None:
+
+            def distance(d: date) -> int:
+                return max(0, (lower[1] - d).days if lower else 0, (d - upper[1]).days if upper else 0)
+
+            if distance(day) < distance(old_day):  # a strictly closer date; the old one was outside, too
+                return None
+        side, bound = ("before", lower) if before else ("after", upper)
+        assert bound is not None
+        body: dict = {
+            "code": "numbering.date_order",
+            "side": side,
+            "bound_number": bound[2],
+            "bound_date": bound[1].isoformat(),
+        }
+        if before and finalizing:
+            body["suggested_date"] = max(bound[1], self.clock()).isoformat()
+        if lower is not None and before and not after and finalizing:
+            msg = (
+                f"The invoice date {day.isoformat()} is before {lower[2]} ({lower[1].isoformat()}); "
+                f"date it {lower[1].isoformat()} or later."
+            )
+        else:
+            parts = []
+            if lower is not None and before:
+                parts.append(f"before {lower[2]} ({lower[1].isoformat()})")
+            if upper is not None and after:
+                parts.append(f"after {upper[2]} ({upper[1].isoformat()})")
+            msg = f"{number} must not be dated {' or '.join(parts)}."
+        return ServiceError(409, msg, body=body)
+
+    def date_order_violation(
+        self, coll: str, number: str, day: date, exclude_id: str | None = None, *, finalizing: bool = False
+    ) -> str | None:
+        """The message of :meth:`date_order_error`, or None."""
+        err = self.date_order_error(coll, number, day, exclude_id, finalizing=finalizing)
+        return err.message if err else None
+
     def observe_imported(self, coll: str, number: str, day: date) -> bool:
         """An imported document carries its own number: move the counter so the next number follows it.
 
@@ -228,6 +343,8 @@ class NumberingService:
             raise ServiceError(400, str(e)) from None
         if next_number is not None and not 1 <= next_number <= MAX_NUMBER:
             raise ServiceError(400, "The next number must be between 1 and 1000000000")
+        if new_pattern_text != cfg.pattern and self._same_pattern_elsewhere(cfg, new_pattern_text):
+            raise ServiceError(400, "Invoices, offers and order confirmations need different patterns.")
         day = self.clock()
         new_cfg = NumberConfig(cfg.coll, new_pattern_text, new_reset, cfg.shared)
         period = period_key(new_reset, day)
@@ -241,6 +358,10 @@ class NumberingService:
             warnings.append({"code": "sorting", "message": msg})
         if new_pattern_text != cfg.pattern and self._docs_in_scope(cfg, period_key(cfg.reset, day), cfg.reset):
             warnings.append({"code": "pattern_change", "message": "Existing numbers keep their old format."})
+        if new_pattern_text == cfg.pattern and self._same_pattern_elsewhere(cfg, cfg.pattern):
+            warnings.append(  # a stored clash (older data) is reported, never refused (R2.6)
+                {"code": "pattern_clash", "message": "Another document type uses the same pattern."}
+            )
         if new_reset != cfg.reset:
             warnings.append({"code": "reset_change", "message": "The sequence restarts on a different schedule."})
         if highest and target <= highest:
@@ -259,12 +380,27 @@ class NumberingService:
             warnings.append({"code": "duplicate", "message": f"{candidate} is already used by another document."})
         preview: list[str] = []
         taken = self._numbers_in_use()
+        first: tuple[int, str] | None = None
         n = target
         while len(preview) < PREVIEW_COUNT and n <= MAX_NUMBER:  # skip numbers in use, like the real allocation
             number = new_pattern.format(day, n)
             if number not in taken:
                 preview.append(number)
+                first = first or (n, number)
             n += 1
+        if cfg.coll == "invoices" and first is not None:  # R3.5: the first number allocation would really hand out
+            cand_n, cand = first
+            key = new_pattern.series_key(cand)
+            above = [e for e in self._series_entries(new_pattern).get(key or "", []) if e[0] > cand_n]
+            if above:
+                low = min(above, key=lambda e: (e[1], e[0]))
+                warnings.append(
+                    {
+                        "code": "date_order",
+                        "message": f"Number {cand} and the following ones can only be used for invoices dated on or "
+                        f"before {low[1].isoformat()} ({low[2]}).",
+                    }
+                )
         return {
             "type": doc_type,
             "pattern": new_pattern_text,
@@ -274,6 +410,18 @@ class NumberingService:
             "highest_in_period": highest,
             "warnings": warnings,
         }
+
+    def _same_pattern_elsewhere(self, cfg: NumberConfig, text: str) -> bool:
+        """True when another document type already uses ``text``. Invoices and offers may share a pattern while
+        their numbering is shared (they count on one sequence then)."""
+        st = effective_settings(self.store.settings())
+        for coll, key in _SETTING_KEYS.items():
+            if coll == cfg.coll or st[f"{key}_pattern"] != text:
+                continue
+            if cfg.shared and coll in _SHARED_COLLECTIONS:
+                continue
+            return True
+        return False
 
     def update(
         self,
@@ -304,7 +452,7 @@ class NumberingService:
             before = {"pattern": cfg.pattern, "reset": cfg.reset, "next": before_next}
             if pattern is not None or reset is not None:
                 st = self.store.settings()
-                key = "invoice" if cfg.coll == "invoices" else "offer"
+                key = _SETTING_KEYS[cfg.coll]
                 st[f"{key}_pattern"] = result["pattern"]
                 st[f"{key}_reset"] = result["reset"]
                 self.store.save_settings(effective_settings(st))

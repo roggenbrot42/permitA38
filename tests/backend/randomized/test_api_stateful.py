@@ -36,7 +36,9 @@ TODAY = date.today()
 YEAR = TODAY.year
 TTL = 12 * 3600
 SECRET_WORDS = ("password_hash", "pw_changed", "pbkdf2_sha256")
-BOSS_ONLY = ("customers", "contracts", "expenses", "templates", "offers", "invoices")
+BOSS_ONLY = ("customers", "contracts", "expenses", "templates", "offers", "order_confirmations", "invoices")
+DOCS = ("offers", "order_confirmations", "invoices")  # the document collections the model knows
+PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
 MEMBER_OWN = ("entries", "absences")
 CRUD = ("customers", "projects", "tasks", "entries", "contracts", "absences", "expenses", "templates")
 DEAD_ID = "deadbeef0000"  # valid id format, never exists
@@ -71,9 +73,10 @@ OPTIONAL = {
     "templates": ("intro_offer", "outro_offer", "intro_invoice", "outro_invoice", "closing"),
     "offers": ("number", "customer_id", "project_id", "due_date", "valid_until", "paid_date", "service_from",
                "service_to", "title", "reference", "language", "intro", "outro", "notes", "vat_rate", "plan",
-               "offer_id"),
+               "offer_id", "po_number", "po_date", "po_attachment"),
 }  # fmt: skip
 OPTIONAL["invoices"] = OPTIONAL["offers"]
+OPTIONAL["order_confirmations"] = OPTIONAL["offers"]
 DEFAULTS = {
     "customers": {}, "tasks": {}, "absences": {"kind": "vacation"},
     "projects": {"status": "active"},
@@ -81,6 +84,7 @@ DEFAULTS = {
     "expenses": {"vat": 0.0, "deductible": 100.0},
     "templates": {"layout": "classic", "accent": "#1f4e79", "language": "de", "show_logo": True},
     "offers": {"status": "draft", "lines": []}, "invoices": {"status": "draft", "lines": []},
+    "order_confirmations": {"status": "draft", "lines": []},
 }  # fmt: skip
 
 
@@ -297,7 +301,8 @@ class ApiMachine(RuleBasedStateMachine):
         self.ext_allocs: dict[
             str, str
         ] = {}  # offer-linked assignments (from accepted incoming offers): id -> incoming offer id
-        self.m: dict[str, dict] = {c: {} for c in (*CRUD, "offers", "invoices", "users")}
+        self.m: dict[str, dict] = {c: {} for c in (*CRUD, *DOCS, "users")}
+        self.attachments: list[str] = []  # uploaded PO files (names)
         self.bodies: dict[str, dict] = {}  # last submitted body per document id
         self.settings = {"kleinunternehmer": False, "accounting": "eur"}
         self.personal_tax: dict | None = None  # the stored profile (PUT /settings/personal-tax), boss session only
@@ -558,6 +563,63 @@ class ApiMachine(RuleBasedStateMachine):
             exp["invoice_id"] = old["invoice_id"]
         return exp
 
+    @staticmethod
+    def transition_refusal(coll, body, old):
+        """Detail of the 409 for a status change of a numbered invoice (draft -> final -> sent/paid/cancelled; back to
+        final only via reopen), None when the PUT is allowed. An omitted status keeps the old one."""
+        if coll != "invoices" or not old.get("number"):
+            return None
+        old_status = old.get("status") or "draft"
+        new_status = body.get("status") or old_status
+        if new_status == "final" and old_status != "final":
+            return 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).'
+        if new_status == "draft":
+            return "A numbered invoice cannot go back to draft."
+        return None
+
+    @staticmethod
+    def status_refusal(coll, body) -> str | None:
+        """Detail of the 422 for a status the document type does not have (checked before any transition rule)."""
+        status = body.get("status")
+        if coll == "offers" and status == "final":
+            return "Offers have no status final."
+        if coll == "invoices" and status in ("accepted", "rejected"):
+            return "Invoices cannot be accepted or rejected."
+        return None
+
+    @staticmethod
+    def oc_refusal(body, old) -> tuple[int, str] | None:
+        """(status, detail) of a PUT on an order confirmation the rules of section 1.3 refuse, else None: the invoice
+        rules without paid, accepted, rejected and reopen; a numbered one keeps its year (the number's period)."""
+        old_status = old.get("status") or "draft"
+        new_status = body.get("status") or old_status
+        if new_status in ("paid", "accepted", "rejected"):
+            return 422, f"An order confirmation cannot be {new_status}."
+        if not old.get("number"):
+            return None
+        if new_status == "final" and old_status not in ("final", "draft"):
+            return 409, "A sent or cancelled order confirmation cannot go back to not sent."
+        if new_status == "draft" and old_status != "draft":
+            return 409, "A numbered order confirmation cannot go back to draft."
+        new_day = body.get("date") or old.get("date")
+        if new_day != old.get("date") and new_day[:4] != old["date"][:4]:  # the pattern is AB-{year}-{n}, yearly
+            return 409, (
+                f"The number {old['number']} belongs to {old['date'][:4]}; "
+                "keep the date in that period or cancel the order confirmation."
+            )
+        return None
+
+    def live_oc(self, offer_id):
+        """The order confirmations of the offer that are not cancelled (a draft or a numbered one)."""
+        return [o for o in self.m["order_confirmations"].values() if o.get("offer_id") == offer_id
+                and o["status"] != "cancelled"]  # fmt: skip
+
+    def revives_second_live_oc(self, old, status) -> bool:
+        return bool(
+            old["status"] == "cancelled" and status not in (None, "cancelled") and old.get("offer_id")
+            and self.live_oc(old["offer_id"])
+        )  # fmt: skip
+
     def check_record(self, coll, exp, act):
         assert act["id"] == exp["id"]
         subset_eq({k: v for k, v in exp.items() if k not in ("id", "created", "updated")}, act)
@@ -572,6 +634,10 @@ class ApiMachine(RuleBasedStateMachine):
         if old is None:
             exp["status"] = "draft"  # no default date here: settle_default_date takes the server's stamp
         else:
+            if coll in ("invoices", "order_confirmations") and not old.get("number"):
+                exp["status"] = "draft"  # an invoice or order confirmation without a number is not finalized
+            else:
+                exp["status"] = body.get("status") or old.get("status") or "draft"  # an omitted status is kept
             exp.pop("number", None)
             if old.get("number"):
                 exp["number"] = old["number"]
@@ -860,7 +926,7 @@ class ApiMachine(RuleBasedStateMachine):
         """Mirror of the project/customer rule: a write of offers, invoices or contracts is refused (422) when both
         customer and project are set, the project has a customer, and the customer or project changed vs the record.
         A field the request leaves out (or sends as null) keeps the stored value."""
-        if coll not in ("offers", "invoices", "contracts"):
+        if coll not in ("offers", "order_confirmations", "invoices", "contracts"):
             return False
         old = old or {}
         cid = body.get("customer_id") if body.get("customer_id") is not None else old.get("customer_id")
@@ -888,7 +954,7 @@ class ApiMachine(RuleBasedStateMachine):
         return (
             any(
                 r.get("project_id") == pid
-                for c in ("entries", "contracts", "offers", "invoices", "tasks", "expenses")
+                for c in ("entries", "contracts", "offers", "order_confirmations", "invoices", "tasks", "expenses")
                 for r in self.m[c].values()
             )
             or any(o.get("project_id") == pid for o in self.inc.values())
@@ -966,14 +1032,15 @@ class ApiMachine(RuleBasedStateMachine):
             return 422
         if old is not None and kind == "internal" and old["kind"] != "internal":
             pid = old["id"]
-            if any(r.get("project_id") == pid for c in ("offers", "contracts", "invoices") for r in self.m[c].values()):
+            if any(r.get("project_id") == pid for c in ("offers", "order_confirmations", "contracts", "invoices")
+                   for r in self.m[c].values()):  # fmt: skip
                 return 409
         return None
 
     def internal_conflict(self, coll, body, old=None) -> bool:
         """Offers, contracts and invoices cannot be put on an internal project (409); an unchanged link is not checked
         again (a field the request leaves out keeps the stored value)."""
-        if coll not in ("offers", "invoices", "contracts"):
+        if coll not in ("offers", "order_confirmations", "invoices", "contracts"):
             return False
         old = old or {}
         pid = body.get("project_id") if body.get("project_id") is not None else old.get("project_id")
@@ -1067,8 +1134,8 @@ class ApiMachine(RuleBasedStateMachine):
         self.m[coll][rid] = exp
         self.dirty.add(coll)
 
-    @precondition(lambda self: any(self.m[c] for c in (*CRUD, "offers", "invoices")))
-    @rule(data=st.data(), coll=st.sampled_from((*CRUD, "offers", "invoices")))
+    @precondition(lambda self: any(self.m[c] for c in (*CRUD, *DOCS)))
+    @rule(data=st.data(), coll=st.sampled_from((*CRUD, *DOCS)))
     def delete(self, data, coll):
         self.tick()
         s = data.draw(self.actor())
@@ -1078,8 +1145,8 @@ class ApiMachine(RuleBasedStateMachine):
             assert r.status_code == g
             return
         old = self.m[coll].get(rid)
-        if coll == "invoices" and old is not None and old.get("number"):
-            assert r.status_code == 409  # numbered invoices are cancelled, never deleted (gapless numbering)
+        if coll in ("invoices", "order_confirmations") and old is not None and old.get("number"):
+            assert r.status_code == 409  # numbered invoices and order confirmations are cancelled, never deleted
             return
         me = self.m["users"][s.user_id]
         if me["role"] != "boss" and coll not in MEMBER_OWN:
@@ -1107,8 +1174,8 @@ class ApiMachine(RuleBasedStateMachine):
             self.dirty.add("entries")
         self.dirty.add(coll)
 
-    @precondition(lambda self: any(self.m[c] for c in (*CRUD, "offers", "invoices")))
-    @rule(data=st.data(), coll=st.sampled_from((*CRUD, "offers", "invoices")))
+    @precondition(lambda self: any(self.m[c] for c in (*CRUD, *DOCS)))
+    @rule(data=st.data(), coll=st.sampled_from((*CRUD, *DOCS)))
     def get_one(self, data, coll):
         self.tick()
         s = data.draw(self.actor())
@@ -1135,7 +1202,7 @@ class ApiMachine(RuleBasedStateMachine):
             assert r.status_code == 403
         else:
             assert r.status_code == 200
-            self.check_record(coll, old, r.json()) if coll not in ("offers", "invoices") else None
+            self.check_record(coll, old, r.json()) if coll not in DOCS else None
 
     # ------------------------------------------------------------------ rules: offers & invoices
     @precondition(lambda self: len(self.m["offers"]) + len(self.m["invoices"]) < 14)
@@ -1171,11 +1238,11 @@ class ApiMachine(RuleBasedStateMachine):
         self.bodies[exp["id"]] = body
         self.dirty.add(coll)
 
-    @precondition(lambda self: self.m["offers"] or self.m["invoices"])
+    @precondition(lambda self: self.m["offers"] or self.m["invoices"] or self.m["order_confirmations"])
     @rule(
         data=st.data(),
-        coll=st.sampled_from(["offers", "invoices"]),
-        status=st.sampled_from(["draft", "sent", "paid", "cancelled", "accepted", "rejected"]),
+        coll=st.sampled_from(DOCS),
+        status=st.sampled_from([None, "draft", "final", "sent", "paid", "cancelled", "accepted", "rejected"]),
         paid=DATES,
     )
     def update_doc(self, data, coll, status, paid):
@@ -1185,10 +1252,17 @@ class ApiMachine(RuleBasedStateMachine):
             return
         s = data.draw(self.actor())
         rid = data.draw(st.sampled_from(list(self.m[coll])))
-        body = (
-            copy.deepcopy(data.draw(self.doc_st(coll))) if data.draw(st.booleans()) else copy.deepcopy(self.bodies[rid])
-        )
-        body["status"] = status
+        fresh = data.draw(self.doc_st(coll)) if data.draw(st.booleans()) else None
+        self.op_update_doc(s, coll, rid, status, paid, fresh)
+
+    def op_update_doc(self, s, coll, rid, status, paid, fresh=None):
+        if coll == "order_confirmations" and self.revives_second_live_oc(self.m[coll][rid], status):
+            return  # two live order confirmations of one offer: what the PO routes then do is not specified
+        body = copy.deepcopy(fresh if fresh is not None else self.bodies[rid])
+        if status is None:
+            body.pop("status", None)  # an omitted status keeps the old one
+        else:
+            body["status"] = status
         if status == "paid":
             body["paid_date"] = paid
         days = {date.today().isoformat()}  # the server stamps a missing date: accept the day before/after the call
@@ -1209,6 +1283,15 @@ class ApiMachine(RuleBasedStateMachine):
         if self.mismatch(coll, body, self.m[coll][rid]):
             self.assert_refused_by_rule(r)
             return
+        if (refusal := self.status_refusal(coll, body)) is not None:
+            assert (r.status_code, r.json()) == (422, {"detail": refusal}), (coll, body.get("status"), r.text)
+            return
+        if coll == "order_confirmations" and (refusal := self.oc_refusal(body, self.m[coll][rid])) is not None:
+            assert (r.status_code, r.json()) == (refusal[0], {"detail": refusal[1]}), (body.get("status"), r.text)
+            return
+        if (detail := self.transition_refusal(coll, body, self.m[coll][rid])) is not None:
+            assert r.status_code == 409 and r.json() == {"detail": detail}, (body.get("status"), r.status_code, r.text)
+            return
         assert r.status_code == 200, r.text
         exp = self.doc_expected(coll, body, self.m[coll][rid]) | {"id": rid}
         settle_default_date(exp, r.json(), days)
@@ -1218,17 +1301,19 @@ class ApiMachine(RuleBasedStateMachine):
 
     def next_number(self, coll, year):
         """Sequences are per document type and per year of the document date; a counter never moves back."""
-        prefix = "RE" if coll == "invoices" else "AN"
+        prefix = {"invoices": "RE", "offers": "AN", "order_confirmations": "AB"}[coll]  # AB: its own counter
         n = self.counters.get((prefix, year), 0) + 1
         self.counters[(prefix, year)] = n
         return f"{prefix}-{year}-{n:04d}"
 
-    @precondition(lambda self: self.m["offers"] or self.m["invoices"])
-    @rule(data=st.data(), coll=st.sampled_from(["offers", "invoices"]))
+    @precondition(lambda self: self.m["offers"] or self.m["invoices"] or self.m["order_confirmations"])
+    @rule(data=st.data(), coll=st.sampled_from(DOCS))
     def finalize(self, data, coll):
         self.tick()
         s = data.draw(self.actor())
-        rid = data.draw(st.sampled_from(list(self.m[coll]) + [DEAD_ID]))
+        self.op_finalize(s, coll, data.draw(st.sampled_from(list(self.m[coll]) + [DEAD_ID])))
+
+    def op_finalize(self, s, coll, rid):
         r = self.call("POST", f"/{coll}/{rid}/finalize", s)
         if (g := self.gate(s, boss_only=True)) is not None:
             assert r.status_code == g
@@ -1246,18 +1331,63 @@ class ApiMachine(RuleBasedStateMachine):
         if not new.get("number"):
             new["number"] = self.next_number(coll, base.year)
         if new["status"] == "draft":
-            new["status"] = "sent"
+            new["status"] = "sent" if coll == "offers" else "final"  # a finalized invoice is not sent yet
         if coll == "invoices":
             new.setdefault("due_date", (base + timedelta(days=14)).isoformat())
-        else:
+        elif coll == "offers":
             new.setdefault("valid_until", (base + timedelta(days=30)).isoformat())
         self.check_record(coll, new, r.json())
         self.m[coll][rid] = new
         self.bodies[rid] = {**self.bodies[rid], "status": new["status"]}
         self.dirty.add(coll)
 
-    @precondition(lambda self: self.m["offers"] or self.m["invoices"])
-    @rule(data=st.data(), coll=st.sampled_from(["offers", "invoices"]))
+    @precondition(lambda self: self.m["invoices"])
+    @rule(
+        data=st.data(),
+        reason=st.sampled_from(["never left my hands", "  padded  ", "a" * 500, "", "   ", "a" * 501]),
+        as_token=st.booleans(),
+    )
+    def reopen(self, data, reason, as_token):
+        """POST /invoices/{id}/reopen: boss session only; sent or cancelled -> final (not sent yet), nothing else."""
+        self.tick()
+        rid = data.draw(st.sampled_from(list(self.m["invoices"]) + [DEAD_ID]))
+        live = [t for t in self.tokens if not self.tok_dead(t)]
+        if as_token and live:
+            r = self.call("POST", f"/invoices/{rid}/reopen", Session(live[0]["secret"], None, 0), json={"reason": reason},
+                          headers={"X-Forwarded-For": "10.7.0.1"})  # fmt: skip
+            assert r.status_code == 403, r.text  # session-only: an API token never reopens, whatever its scope
+            return
+        s = data.draw(self.actor())
+        r = self.call("POST", f"/invoices/{rid}/reopen", s, json={"reason": reason})
+        if (g := self.gate(s, boss_only=True)) is not None:
+            assert r.status_code == g, r.text
+            return
+        if not reason.strip() or len(reason.strip()) > 500:
+            assert r.status_code == 422, r.text  # the body is validated before the lookup
+            return
+        inv = self.m["invoices"].get(rid)
+        if inv is None:
+            assert r.status_code == 404, r.text
+            return
+        old_status = inv["status"]
+        if old_status == "paid":
+            assert r.status_code == 409 and r.json() == {"detail": "Reverse the payment first: set the status to sent."}
+            return
+        if old_status == "final":
+            assert r.status_code == 409 and r.json() == {"detail": "The invoice is not sent yet."}, r.text
+            return
+        if old_status not in ("sent", "cancelled") or not inv.get("number"):
+            assert r.status_code == 409, (old_status, r.text)
+            return
+        assert r.status_code == 200, r.text
+        new = {**inv, "status": "final"}  # number, date and every other field stay
+        self.check_record("invoices", new, r.json())
+        self.m["invoices"][rid] = new
+        self.bodies[rid] = {**self.bodies[rid], "status": "final"}
+        self.dirty.add("invoices")
+
+    @precondition(lambda self: self.m["offers"] or self.m["invoices"] or self.m["order_confirmations"])
+    @rule(data=st.data(), coll=st.sampled_from(DOCS))
     def fetch_pdf(self, data, coll):
         self.tick()
         s = data.draw(self.actor())
@@ -1340,21 +1470,35 @@ class ApiMachine(RuleBasedStateMachine):
         assert inv.get("project_id") == proj if proj else "project_id" not in inv
         for e in picked:
             e["invoice_id"] = inv["id"]
+        offer = self.m["offers"].get((prec or {}).get("offer_id"))
+        for k in ("po_number", "po_date"):  # the customer's order of the project's offer is printed on its invoices
+            assert inv.get(k) == (offer or {}).get(k), (k, inv, offer)
         body = {k: v for k, v in inv.items() if k not in ("id", "created", "updated", "number")}
         exp = self.doc_expected("invoices", {**body, "status": "draft"}, None) | {"id": inv["id"]}
         self.m["invoices"][inv["id"]] = exp
         self.bodies[inv["id"]] = body
         self.dirty |= {"entries", "invoices"}
 
-    @precondition(lambda self: any(o["status"] != "accepted" for o in self.m["offers"].values()))
+    @precondition(lambda self: self.m["offers"])
     @rule(data=st.data())
     def accept_offer(self, data):
         self.tick()
         s = data.draw(self.actor())
-        rid = data.draw(st.sampled_from([k for k, o in list(self.m["offers"].items()) if o["status"] != "accepted"]))
+        rid = data.draw(st.sampled_from(list(self.m["offers"])))
         r = self.call("POST", f"/offers/{rid}/accept", s)
         if (g := self.gate(s, boss_only=True)) is not None:
             assert r.status_code == g
+            return
+        if not self.m["offers"][rid].get("number") or self.m["offers"][rid]["status"] not in ("sent", "accepted"):
+            assert r.status_code == 409 and r.json() == {"detail": "Finalize and send the offer first."}, r.text
+            return
+        if any(c.get("offer_id") == rid for c in self.m["contracts"].values()) or any(
+            p.get("offer_id") == rid for p in self.m["projects"].values()
+        ):
+            # a second accept would create a second project and contract (R1.2)
+            assert r.status_code == 409 and r.json() == {
+                "detail": "The contract or project for this offer already exists."
+            }, r.text
             return
         offer0 = self.m["offers"][rid]
         plan0 = offer0.get("plan") or {}
@@ -1403,7 +1547,8 @@ class ApiMachine(RuleBasedStateMachine):
                 and proj.get("customer_id") == offer.get("customer_id")
             )
         offer["status"] = "accepted"
-        self.bodies[rid] = {**self.bodies[rid], "status": "accepted"}
+        offer["project_id"] = proj["id"]  # R1.1: the offer is linked to the project it created or widened
+        self.bodies[rid] = {**self.bodies[rid], "status": "accepted", "project_id": proj["id"]}
         self.m["projects"][proj["id"]] = DEFAULTS["projects"] | {
             k: v for k, v in proj.items() if v is not None and k not in ("created", "updated")
         }
@@ -1426,6 +1571,157 @@ class ApiMachine(RuleBasedStateMachine):
         self.dirty |= {"offers", "projects"}
 
     @precondition(lambda self: self.m["offers"])
+    @rule(
+        data=st.data(),
+        number=st.sampled_from(["PO-4711", "  B 2026/7  ", "4500012345", "x" * 200, "x" * 201, "", "   "]),
+        po_date=st.sampled_from([TODAY.isoformat(), "2026-03-01", "2026-02-30", "31.03.2026", ""]),
+        attachment=st.sampled_from([None, None, "real", "unknown"]),
+    )
+    def record_order(self, data, number, po_date, attachment):
+        self.tick()
+        s = data.draw(self.actor())
+        self.op_record_order(
+            s, data.draw(st.sampled_from(list(self.m["offers"]) + [DEAD_ID])), number, po_date, attachment
+        )
+
+    def op_record_order(self, s, rid, number, po_date, attachment):
+        """POST /offers/{id}/order: the customer's PO on a sent or accepted offer; a sent offer becomes accepted."""
+        body = {"po_number": number, "po_date": po_date}
+        if attachment == "real" and not self.attachments:
+            up = self.call(
+                "POST", "/attachments", self._boss(), files={"file": ("po.pdf", PDF_BYTES, "application/pdf")}
+            )
+            assert up.status_code == 200, up.text
+            self.attachments.append(up.json()["name"])
+        if attachment == "real":
+            body["po_attachment"] = self.attachments[0]
+        elif attachment == "unknown":
+            body["po_attachment"] = "abcdef12.pdf"
+        r = self.call("POST", f"/offers/{rid}/order", s, json=body)
+        if (g := self.gate(s, boss_only=True)) is not None:
+            assert r.status_code == g
+            return
+        if len(number) > 200 or po_date in ("2026-02-30", "31.03.2026", ""):
+            assert r.status_code == 422, r.text  # the strict body is checked before the lookup
+            return
+        offer = self.m["offers"].get(rid)
+        if offer is None:
+            assert r.status_code == 404, r.text
+            return
+        if not offer.get("number") or offer["status"] not in ("sent", "accepted"):
+            assert r.status_code == 409 and r.json() == {"detail": "Finalize and send the offer first."}, r.text
+            return
+        if not number.strip():
+            assert r.status_code == 422 and r.json() == {"detail": "The PO number is required"}, r.text
+            return
+        live = self.live_oc(rid)
+        if live:  # R1.4: any live confirmation, a draft included, quotes the PO
+            want = (
+                f"The order confirmation {live[0].get('number') or 'draft'} quotes this PO; cancel or delete it first."
+            )
+            assert r.status_code == 409 and r.json() == {"detail": want}, r.text
+            return
+        if attachment == "unknown":
+            assert r.status_code == 422, r.text
+            return
+        assert r.status_code == 200, r.text
+        offer["po_number"], offer["po_date"] = number, po_date  # stored as typed
+        if attachment == "real":
+            offer["po_attachment"] = body["po_attachment"]
+        else:
+            offer.pop("po_attachment", None)  # recording again overwrites the whole PO
+        offer["status"] = "accepted"  # the deal is won: a sent offer becomes accepted
+        self.check_record("offers", offer, r.json())
+        self.bodies[rid] = {**self.bodies[rid], "status": "accepted"}
+        self.dirty.add("offers")
+
+    @precondition(lambda self: self.m["offers"])
+    @rule(data=st.data())
+    def offer_to_order_confirmation(self, data):
+        self.tick()
+        s = data.draw(self.actor())
+        self.op_offer_to_oc(s, data.draw(st.sampled_from(list(self.m["offers"]) + [DEAD_ID])))
+
+    def op_offer_to_oc(self, s, rid):
+        """POST /offers/{id}/to-order-confirmation: a draft copy of an offer that has a PO and no live confirmation."""
+        days = {date.today().isoformat()}  # the server stamps the date: accept the day before/after the call
+        r = self.call("POST", f"/offers/{rid}/to-order-confirmation", s)
+        days.add(date.today().isoformat())
+        if (g := self.gate(s, boss_only=True)) is not None:
+            assert r.status_code == g
+            return
+        o = self.m["offers"].get(rid)
+        if o is None:
+            assert r.status_code == 404, r.text
+            return
+        if not o.get("po_number"):
+            assert r.status_code == 409 and r.json() == {"detail": "Record the customer's order (PO) first."}, r.text
+            return
+        if live := self.live_oc(rid):
+            want = f"The order confirmation {live[0].get('number') or 'draft'} already exists."
+            assert r.status_code == 409 and r.json() == {"detail": want}, r.text
+            return
+        keys = ("customer_id", "project_id", "lines", "template_id", "vat_rate", "language", "title", "reference",
+                "po_number", "po_date", "po_attachment")  # fmt: skip
+        body = {k: o[k] for k in keys if o.get(k) is not None}
+        body.update(date=TODAY.isoformat(), offer_id=rid)
+        plan = o.get("plan") or {}
+        if plan.get("start"):
+            body["service_from"] = plan["start"]
+        if plan.get("end"):
+            body["service_to"] = plan["end"]
+        if self.mismatch("order_confirmations", body):  # a legacy offer whose project moved to another customer
+            self.assert_refused_by_rule(r)
+            return
+        if (self.m["projects"].get(body.get("project_id")) or {}).get("kind") == "internal":
+            self.assert_refused_unbillable(r)
+            return
+        assert r.status_code == 200, r.text
+        exp = self.doc_expected("order_confirmations", {k: v for k, v in body.items() if k != "date"}, None) | {
+            "id": r.json()["id"]
+        }
+        settle_default_date(exp, r.json(), days)
+        assert r.json()["status"] == "draft" and "number" not in r.json()
+        self.check_record("order_confirmations", exp, r.json())
+        self.m["order_confirmations"][exp["id"]] = exp
+        self.bodies[exp["id"]] = body
+        self.dirty.add("order_confirmations")
+
+    @precondition(lambda self: any(o.get("customer_id") and o["lines"] for o in self.m["offers"].values()))
+    @rule(
+        data=st.data(),
+        number=st.sampled_from(["PO-4711", "4500012345"]),
+        attachment=st.sampled_from([None, "real"]),
+        finalize_oc=st.sampled_from([True, True, False]),
+        walk=st.lists(st.sampled_from(["sent", "cancelled", "final", "draft", "paid", None]), max_size=4),
+        paid=DATES,
+    )
+    def order_journey(self, data, number, attachment, finalize_oc, walk, paid):
+        """The whole path as the boss: finalize the offer, record the PO, create and finalize the confirmation. The
+        random rules rarely get this far on their own; every step is still checked against the model."""
+        self.tick()
+        boss = self._boss()
+        usable = [k for k, o in self.m["offers"].items() if o.get("customer_id") and o["lines"]]
+        rid = data.draw(st.sampled_from(usable))
+        if not self.m["offers"][rid].get("number"):
+            self.op_finalize(boss, "offers", rid)
+        self.op_record_order(boss, rid, number, TODAY.isoformat(), attachment)
+        before = set(self.m["order_confirmations"])
+        self.op_offer_to_oc(boss, rid)
+        new = set(self.m["order_confirmations"]) - before
+        if new and finalize_oc:
+            oc = next(iter(new))
+            self.op_finalize(boss, "order_confirmations", oc)
+            self.op_record_order(boss, rid, "PO-2", TODAY.isoformat(), None)  # quoted by the numbered one: 409
+            self.op_offer_to_oc(boss, rid)  # one live confirmation per offer: 409
+            for status in walk:  # the transitions of section 1.3, allowed and refused ones
+                self.op_update_doc(boss, "order_confirmations", oc, status, paid)
+            if data.draw(st.booleans()):  # a numbered confirmation is never deleted
+                self.tick()
+                r = self.call("DELETE", f"/order_confirmations/{oc}", boss)
+                assert r.status_code == 409, r.text
+
+    @precondition(lambda self: self.m["offers"])
     @rule(data=st.data())
     def offer_to_invoice(self, data):
         self.tick()
@@ -1440,9 +1736,10 @@ class ApiMachine(RuleBasedStateMachine):
         o = self.m["offers"][rid]
         body = {
             k: o[k]
-            for k in ("customer_id", "project_id", "lines", "template_id", "vat_rate", "language", "title", "reference")
+            for k in ("customer_id", "project_id", "lines", "template_id", "vat_rate", "language", "title", "reference",
+                      "po_number", "po_date")
             if k in o
-        }
+        }  # fmt: skip
         body.update(date=TODAY.isoformat(), offer_id=rid)  # sent, but the server ignores it and stamps its own date
         if self.unknown_project(body):  # the offer's project vanished
             self.assert_unknown_project(r)
@@ -2253,12 +2550,12 @@ class ApiMachine(RuleBasedStateMachine):
 
     def lists_match_model(self):
         boss = self._boss()
-        todo = self.dirty & (set(CRUD) | {"offers", "invoices"}) or set()
+        todo = self.dirty & (set(CRUD) | set(DOCS)) or set()
         for coll in sorted(todo):
             rows = self.call("GET", f"/{coll}", boss).json()
             assert {r["id"] for r in rows} == set(self.m[coll]), coll
             for row in rows:
-                if coll in ("offers", "invoices"):
+                if coll in DOCS:
                     self.check_record(coll, self.m[coll][row["id"]], row)
                 elif coll in (
                     "customers",
@@ -2316,15 +2613,15 @@ class ApiMachine(RuleBasedStateMachine):
         assert self.call("GET", f"/dashboard?user_id={DEAD_ID}", boss).status_code == 404
 
     def finance_matches_model(self):
-        if not self.dirty & {"invoices", "expenses", "settings"}:
+        if not self.dirty & {"invoices", "order_confirmations", "expenses", "settings"}:  # confirmations are no money
             return
         boss = self._boss()
         klein, accrual = self.settings["kleinunternehmer"], self.settings["accounting"] == "accrual"
         for year in (YEAR, YEAR - 1):
             rev = vat_out = recv = exp_cost = vat_in = 0.0
             for inv in self.m["invoices"].values():
-                if inv["status"] in ("draft", "cancelled"):
-                    continue
+                if inv["status"] in ("draft", "final", "cancelled"):
+                    continue  # "final" is not issued yet: no revenue, no VAT, no receivable
                 t = oracle.doc_totals(inv, klein)
                 if inv["status"] != "paid":
                     recv += t["gross"]
