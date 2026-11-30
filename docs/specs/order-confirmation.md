@@ -308,6 +308,62 @@ status `confirmed`. Rights: `Needs("contracts")`.
   the PO route, to-order-confirmation, finalize and the transitions. The user journeys get one optional
   order-confirmation step.
 
+## R1. Decisions after review round 1 (architect, 2026-11-30)
+
+- **R1.1 Accept links the offer to the project.**
+  - `_accept_offer` sets `offer.project_id` to the project it creates or extends, and saves the offer.
+  - `offer_to_invoice` and `to-order-confirmation` use that project.
+  - The main path offer → contract → invoice → paid → ready must work end to end (test).
+- **R1.2 Accept guard.**
+  - `POST /offers/{id}/accept` needs a numbered offer with status `sent` or `accepted`; otherwise 409
+    `Finalize and send the offer first.`
+  - It is refused with 409 when a contract **or a project** with this `offer_id` exists: `The contract or project for
+    this offer already exists.`
+  - The web shows *Create contract & project* only when neither exists.
+- **R1.3 One live order confirmation per offer, everywhere.** A live order confirmation is one that is not cancelled.
+  - `offer_id` of an order confirmation cannot change on PUT (422).
+  - A generic POST of an order confirmation whose `offer_id` already has a live one gives 409, the same as
+    `to-order-confirmation`.
+  - PUT `cancelled` → `sent` is refused with 409 while another live order confirmation exists for the offer, or while
+    the offer's PO differs from the one the order confirmation quotes.
+- **R1.4 The PO is owned by `/order`.**
+  - An offer PUT keeps the stored `po_number`, `po_date` and `po_attachment`, as the import fields are kept. Changes
+    go through `POST /offers/{id}/order` only.
+  - `/order` is refused (409) while **any** live order confirmation of the offer exists, a draft included:
+    `The order confirmation <n or "draft"> quotes this PO; cancel or delete it first.`
+  - `po_attachment` on an order-confirmation PUT/POST must exist (`attachment_path`), else 422.
+- **R1.5 Closing attribution and rights.**
+  - An invoice counts for contract C when one of these holds:
+    - (a) it names C's offer: `invoice.offer_id == C.offer_id`, with both set;
+    - (b) failing that, it is on C's project, and its `service_to` (else its `date`) lies in `[C.start, C.end + 60
+      days]`. The earliest-ending such contract wins, as before.
+  - The 60-day grace covers the final invoice made after the work ended.
+  - `all_paid` and `ready` use exactly these invoices.
+  - The offer page's progress strip takes *Invoices* and *Paid* from `GET /contracts/closing` for the offer's
+    contract, so strip and closing never disagree. Without a contract, both stay open.
+  - The route needs `contracts` read **and** `invoices` read (403 otherwise). The web calls it only with both rights.
+- **R1.6 PO read and file rights.**
+  - `/order/read` needs `offers` write **and** `attachments` read.
+  - The web hides the PO file link and the file field without `attachments` rights. The read needs read rights, the
+    upload write rights.
+  - The file picker accepts what the server accepts: PDF, PNG, JPEG.
+  - `customer_matches`: names match on word boundaries, case-insensitively. A candidate name must have at least 5
+    characters and must not be contained in our own company name.
+- **R1.7 Time invoices' PO.** The PO is copied only when it is unambiguous: exactly one offer that is accepted and has
+  a PO is linked to the project (through `project.offer_id` or a contract's `offer_id`). Otherwise there is no PO.
+- **R1.8 Numbering patterns must differ.** `PUT /api/numbering` refuses (400) a pattern equal to the pattern of
+  another document type: `Invoices, offers and order confirmations need different patterns.` `check()` reports it as
+  well.
+- **R1.9 One length for the PO number.** `OrderIn.po_number` uses the same primitive as `DocumentIn.po_number`
+  (`v.Short`).
+- **R1.10 Tests** for every point above, through the API, with the hand numbers of the logic review:
+  - the main path reaches ready;
+  - cancelled → sent with two OCs is refused;
+  - a PO change with a draft OC is refused;
+  - a second accept of a planless offer is refused;
+  - an invoice dated 30 days after the end counts, one 61 days after does not;
+  - the closing route without `invoices` read gives 403.
+
 ## 7. Work packages (in order; one implementer each, Sonnet)
 
 | WP | Needs | Files |
