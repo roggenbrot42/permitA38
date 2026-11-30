@@ -156,3 +156,9 @@ def test_integrity_clean_when_ordered(store):
     put(store, "inv001", "2026-05-10", "RE-2026-0001")
     put(store, "inv002", "2026-05-10", "RE-2026-0002")
     assert IntegrityService(store).run(["numbering.date_order"]) == []
+
+
+def test_date_order_violation_is_none_when_the_stored_pattern_is_invalid(store):
+    numbering = NumberingService(store, clock=lambda: TODAY)
+    store.save_settings({**store.settings(), "invoice_pattern": "RE-{bogus}"})
+    assert numbering.date_order_violation("invoices", "RE-2026-0001", date(2026, 1, 1)) is None
