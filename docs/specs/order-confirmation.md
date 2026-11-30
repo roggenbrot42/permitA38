@@ -373,8 +373,9 @@ status `confirmed`. Rights: `Needs("contracts")`.
   contract. This replaces "failing that" in R1.5.
 - **R2.3 Accept button in the web.** It shows only for a numbered offer that meets one of these:
   - status `sent`;
-  - status `accepted` with no contract and no project linked to it, neither by a contract's or project's `offer_id`
-    nor by the offer's own `project_id`.
+  - status `accepted` with no contract or project carrying its `offer_id`, and either no `project_id` of its own or a
+    plan with a start date. An offer made for an existing project still needs its contract created; a planless offer
+    whose project is already linked has nothing left to create.
   A rejected or draft offer never shows it.
 - **R2.4** An order confirmation's `po_number`, `po_date` and `po_attachment` are copied from the offer and cannot be
   changed by a PUT. They are kept like the offer's (R1.4). A generic POST of an order confirmation takes them from its

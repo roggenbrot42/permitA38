@@ -283,7 +283,7 @@ PAGES.doc = async (coll, id) => {
   const canPo = isOffer && d.id && d.number && ['sent', 'accepted'].includes(d.status);
   const liveOc = isOffer && d.id ? (S.d.order_confirmations || []).find(o => o.offer_id === d.id && o.status !== 'cancelled') : null;
   const hasProject = isOffer && d.id && (S.d.projects || []).some(p => p.offer_id === d.id);
-  const canAccept = isOffer && d.id && d.number && (d.status === 'sent' || (d.status === 'accepted' && !contract && !hasProject && !d.project_id)) && (can('contracts') || d.status !== 'accepted');
+  const canAccept = isOffer && d.id && d.number && (d.status === 'sent' || (d.status === 'accepted' && !contract && !hasProject && (!d.project_id || (d.plan && d.plan.start)))) && (can('contracts') || d.status !== 'accepted');
   const heading = isInv ? 'Invoice' : isOc ? 'Order confirmation' : 'Offer';
   return `<div class="head"><div><a href="#/sales/${coll}" class="small">← ${isInv ? 'Invoices' : isOc ? 'Order confirmations' : 'Offers'}</a><h1>${heading} ${esc(d.number || '')} ${d.id ? statusPill(coll, d) : '<span class="pill warn">draft – not saved yet</span>'}</h1></div>
     <div class="row tight" style="flex:none">${d.id ? `<button data-a="docPdf">Preview PDF</button>` : ''}<button class="${d.number ? '' : 'primary'}" data-a="docSave">${d.status === 'draft' ? 'Save draft' : 'Save'}</button>
