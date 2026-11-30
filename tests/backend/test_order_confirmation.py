@@ -488,3 +488,11 @@ def test_order_po_number_uses_the_short_primitive(boss_client, sent_offer):
     off = sent_offer()
     assert po(boss_client, off["id"], po_number="P" * 201).status_code == 422
     assert po(boss_client, off["id"], po_number="P" * 200).status_code == 200
+
+
+def test_offer_create_drops_client_po_fields(boss_client, cust):
+    body = {"customer_id": cust["id"], "lines": [], "po_number": "FORGED", "po_date": "2020-01-01"}
+    r = boss_client.post("/api/offers", json=body)
+    assert r.status_code in (200, 201), r.text
+    got = boss_client.get(f"/api/offers/{r.json()['id']}").json()
+    assert got.get("po_number") is None and got.get("po_date") is None
