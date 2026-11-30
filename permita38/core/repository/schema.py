@@ -81,6 +81,8 @@ _DOCUMENT = (
     "number:str customer_id:id project_id:id status:str date:str due_date:str valid_until:str paid_date:str "
     "service_from:str service_to:str title:str reference:str template_id:str language:str intro:text outro:text "
     "notes:text vat_rate:float lines:json plan:json offer_id:id "
+    # the customer's purchase order (docs/specs/order-confirmation.md 1.1)
+    "po_number:str po_date:str po_attachment:str "
     # set by the document importer (core/service/importer): the legal original is the imported PDF
     "imported:bool original_number:str external_id:str import_batch:str totals_unverified:bool original_pdf:str"
 )
@@ -154,6 +156,7 @@ TABLES: dict[str, Table] = {
         ),
         _document_table("offers"),
         _document_table("invoices"),
+        _document_table("order_confirmations"),
         Table(
             "expenses",
             _cols(
@@ -219,7 +222,8 @@ TABLES: dict[str, Table] = {
             "templates",
             _cols(
                 _BASE + "name:str layout:str accent:str language:str show_logo:bool intro_offer:text "
-                "outro_offer:text intro_invoice:text outro_invoice:text closing:text" + _EXTRA
+                "outro_offer:text intro_invoice:text outro_invoice:text closing:text "
+                "intro_order_confirmation:text outro_order_confirmation:text" + _EXTRA
             ),
         ),
         Table(
@@ -591,8 +595,9 @@ def one_of_from_literal(name: str, table: str, col: str, literal_type: Any, code
 
 _DATE_COLUMNS: dict[str, tuple[str, ...]] = {
     "entries": ("date",),
-    "invoices": ("date", "due_date", "valid_until", "paid_date", "service_from", "service_to"),
-    "offers": ("date", "due_date", "valid_until", "paid_date", "service_from", "service_to"),
+    "invoices": ("date", "due_date", "valid_until", "paid_date", "service_from", "service_to", "po_date"),
+    "offers": ("date", "due_date", "valid_until", "paid_date", "service_from", "service_to", "po_date"),
+    "order_confirmations": ("date", "due_date", "valid_until", "paid_date", "service_from", "service_to", "po_date"),
     "expenses": ("date", "paid_on"),
     "absences": ("start", "end"),
     "contracts": ("start", "end"),
@@ -619,6 +624,9 @@ _REFERENCES: tuple[tuple[str, str, str], ...] = (
     ("entries", "project_id", "projects"),
     ("offers", "project_id", "projects"),
     ("invoices", "project_id", "projects"),
+    ("order_confirmations", "offer_id", "offers"),
+    ("order_confirmations", "customer_id", "customers"),
+    ("order_confirmations", "project_id", "projects"),
     ("tasks", "project_id", "projects"),
     ("expenses", "project_id", "projects"),
     ("incoming_offers", "project_id", "projects"),
@@ -631,7 +639,7 @@ _ORDER_TABLES = ("absences", "contracts", "projects", "allocations", "trips")
 def _build_guards() -> tuple[Guard, ...]:
     out = [
         Guard(f"guard_{t}_number_unique", t, "unique", ("number",), "numbering.duplicate")
-        for t in ("invoices", "offers")
+        for t in ("invoices", "offers", "order_confirmations")
     ]
     out += [
         Guard(f"guard_{t}_{c}_date", t, "date", (c,), "format.date") for t, cols in _DATE_COLUMNS.items() for c in cols
@@ -646,10 +654,11 @@ def _build_guards() -> tuple[Guard, ...]:
     ]
     out += [
         Guard(f"guard_{t}_service_order", t, "order", ("service_from", "service_to"), "state.period_reversed")
-        for t in ("invoices", "offers")
+        for t in ("invoices", "offers", "order_confirmations")
     ]
     out += [Guard(f"guard_{t}_{c}_ref", t, "reference", (c,), "ref.dangling", target=g) for t, c, g in _REFERENCES]
     out += _planning_guards()  # migration 0018-project_planning, after 0017-reference_guards
+    out += _po_guards()  # migration order_confirmations
     return tuple(out)
 
 
@@ -720,6 +729,17 @@ def _planning_guards() -> list[Guard]:
         rng("contracts", "total_hours", 0, 100000, True),
         rng("contracts", "rate", 0, 10000, False),
     ]
+    return out
+
+
+def _po_guards() -> list[Guard]:
+    """A PO file needs its PO number (docs/specs/order-confirmation.md 1.1)."""
+    out = []
+    for t in ("offers", "invoices", "order_confirmations"):
+        name = f"guard_{t}_po_attachment_implies"
+        out.append(
+            Guard(name, t, "implies", (), f"state.implies:{name}", if_=IsSet("po_attachment"), then=IsSet("po_number"))
+        )
     return out
 
 
