@@ -72,3 +72,36 @@ def test_integrity_numbered_final_invoice_is_clean_and_unnumbered_is_reported(tm
         assert ("numbering.final_without_number", "inv002") in codes
     finally:
         repo.close()
+
+
+def test_procurement_customer_dominance_skips_final_invoices(boss_client, app):
+    from datetime import date, timedelta
+
+    c = boss_client
+    assert c.put("/api/settings", json={**c.get("/api/settings").json(), "accounting": "accrual"}).status_code == 200
+    store = app.state.services.store
+    a = store.save("customers", {"name": "Demo Customer A"})
+    b = store.save("customers", {"name": "Demo Customer B"})
+    day = (date.today() - timedelta(days=10)).isoformat()
+
+    def save(customer, status, net, number):
+        store.save(
+            "invoices",
+            {
+                "number": number,
+                "status": status,
+                "date": day,
+                "customer_id": customer["id"],
+                "lines": [{"qty": 1, "price": net, "vat": 0}],
+            },
+        )
+
+    save(a, "sent", 40000, "RE-T-1")
+    save(b, "sent", 20000, "RE-T-2")  # A has 66.67 %: below the 83 % default
+    assert c.get("/api/finance/commitments").json()["hints"] == []
+    save(a, "final", 100000, "RE-T-3")  # would be 140000 of 160000 = 87.5 % if final counted
+    assert c.get("/api/finance/commitments").json()["hints"] == []
+    save(a, "sent", 100000, "RE-T-4")  # the same invoice once sent does count
+    hints = c.get("/api/finance/commitments").json()["hints"]
+    assert [h["code"] for h in hints] == ["business.customer_dominance"]
+    assert hints[0]["details"]["revenue_customer"] == 140000.0 and hints[0]["details"]["revenue_total"] == 160000.0

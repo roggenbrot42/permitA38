@@ -185,6 +185,19 @@ class NumberingService:
             return "the date part of the number differs from the document date; the number counter is not moved"
         return None
 
+    def date_change_allowed(self, coll: str, number: str, old_date: date, new_date: date) -> str | None:
+        """The period text (e.g. "2026-03") when moving a numbered document from ``old_date`` to ``new_date`` would leave
+        the number's period; None when the move is fine (number not in the current pattern, or still consistent)."""
+        pattern = self._pattern(self.config(coll))
+        if pattern.match(number) is None or not pattern.date_consistent(number, old_date):
+            return None
+        if pattern.date_consistent(number, new_date):
+            return None
+        if pattern.has("month"):
+            has_year = pattern.has("year") or pattern.has("yy")
+            return f"{old_date.year:04d}-{old_date.month:02d}" if has_year else f"month {old_date.month:02d}"
+        return f"{old_date.year:04d}" if pattern.has("year") else f"{old_date.year % 100:02d}"
+
     def observe_imported(self, coll: str, number: str, day: date) -> bool:
         """An imported document carries its own number: move the counter so the next number follows it.
 

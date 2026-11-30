@@ -12,6 +12,7 @@ from permita38.core.settings import effective_settings
 from permita38.core.validation import ALLOWED_VAT_RATES, MAX_MONEY
 
 from .auth import public_user
+from .numbering import NumberingService, _parse_date
 from .planning_warnings import warning
 from .project_customer import (
     PROJECT_CUSTOMER_COLLECTIONS,
@@ -297,28 +298,41 @@ class RecordService:
         if abs(net) > Decimal(str(MAX_MONEY)):
             raise ServiceError(422, "The document total is unrealistically large")
 
-    @staticmethod
-    def _check_invoice_transition(old: dict, doc: dict) -> None:
-        """Status rules of a numbered invoice (draft -> final -> sent/paid/cancelled; back to final only via reopen)."""
+    def _check_invoice_transition(self, old: dict, doc: dict) -> None:
+        """Status and date rules of an existing invoice (draft -> final -> sent/paid/cancelled; back only via reopen)."""
         old_status = old.get("status") or "draft"
         new_status = doc.get("status") or old_status
+        if new_status in ("accepted", "rejected"):
+            raise ServiceError(422, "Invoices cannot be accepted or rejected.")
+        if not old.get("number"):
+            # only an unnumbered draft is forced to draft; legacy unnumbered sent/paid/cancelled keep their status
+            doc["status"] = "draft" if old_status == "draft" else old_status
+            return
         doc["status"] = new_status
-        if new_status == "final" and old_status != "final":
+        if new_status == "final" and old_status not in ("final", "draft"):  # a legacy numbered draft counts as final
             raise ServiceError(409, 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).')
-        if new_status == "draft":
+        if new_status == "draft" and old_status != "draft":
             raise ServiceError(409, "A numbered invoice cannot go back to draft.")
+        old_day, new_day = _parse_date(old.get("date")), _parse_date(doc.get("date"))
+        if old_day and new_day and old_day != new_day:
+            period = NumberingService(self.store).date_change_allowed("invoices", old["number"], old_day, new_day)
+            if period:
+                raise ServiceError(
+                    409,
+                    f"The number {old['number']} belongs to {period}; keep the date in that period or cancel the invoice.",
+                )
 
     def prepare_document(self, doc: dict, old: dict | None, coll: str = "invoices") -> dict:
         coll_is_invoice = coll == "invoices"
         st = effective_settings(self.store.settings())
+        if coll == "offers" and doc.get("status") == "final":
+            raise ServiceError(422, "Offers have no status final.")
         for k in _IMPORT_FIELDS:  # owned by the importer: a client can neither forge nor drop them
             doc.pop(k, None)
         if old:
             doc["number"] = old.get("number")  # numbers are only assigned via finalize
-            if coll_is_invoice and old.get("number"):
+            if coll_is_invoice:
                 self._check_invoice_transition(old, doc)
-            elif coll_is_invoice:
-                doc["status"] = "draft"  # an invoice without a number is not finalized
             elif not doc.get("status"):
                 doc["status"] = old.get("status") or "draft"
             for k in _IMPORT_FIELDS:
