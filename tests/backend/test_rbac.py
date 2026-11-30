@@ -198,6 +198,7 @@ EXPECTED: dict[tuple[str, str], tuple[str, str, bool]] = {
     ("GET", "/api/attachments/{name}"): ("attachments", "read", False),
     ("POST", "/api/invoices/from-time"): ("invoices", "write", False),
     ("POST", "/api/invoices/{rid}/finalize"): ("invoices", "write", False),
+    ("POST", "/api/invoices/{rid}/reopen"): ("settings", "write", True),
     ("GET", "/api/invoices/{rid}/pdf"): ("invoices", "read", False),
     ("POST", "/api/offers/{rid}/finalize"): ("offers", "write", False),
     ("GET", "/api/offers/{rid}/pdf"): ("offers", "read", False),
