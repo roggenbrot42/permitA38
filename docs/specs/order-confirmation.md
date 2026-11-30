@@ -1,0 +1,289 @@
+# Customer order (PO), order confirmation and contract fulfilment
+
+Status: decided (architect, 2026-11-30) after the maintainer's answers. Release **0.4.0-alpha.9**, maintainer's choice,
+on top of `docs/specs/alpha9-fixes.md`. Review tier: **Full** (numbering, a new document type, migration, uploads).
+Code and test passes run on Sonnet, the logic pass on Opus.
+
+## Goal
+
+The sales sequence becomes:
+
+**Offer → customer order (PO) → order confirmation → contract → invoice(s) → payment → contract fulfilled**
+
+| Step | Today | New |
+|---|---|---|
+| Offer | numbered document | unchanged |
+| PO | not stored | the customer's purchase order: number, date and file, stored **on the offer**, one per offer |
+| Order confirmation | missing | its own numbered document (`order_confirmations`), created from the offer, quotes the PO |
+| Contract | made by *Accepted → create project* | unchanged; shows the PO number of its offer |
+| Invoice | from the offer or from time | carries the PO number (the customer's reference, printed on the PDF) |
+| Payment | `paid` | unchanged |
+| Fulfilled | contract status `done`, set by hand | `done` is labelled **Fulfilled**. The app *suggests* it when the contract is fully invoiced and every invoice of it is paid. It never closes a contract by itself. |
+
+## 1. Data (migration `NNNN-order_confirmations`, made with `permita38 create-migration order_confirmations`)
+
+### 1.1 PO fields on every document table
+
+- Add three columns to `_DOCUMENT` in `core/repository/schema.py`:
+  - `po_number:str`
+  - `po_date:str`
+  - `po_attachment:str`
+- They apply to `offers`, `invoices` and the new `order_confirmations`. The migration `ALTER TABLE ... ADD COLUMN` adds
+  them to `offers` and `invoices` in all three dialects.
+- Meaning:
+  - **On an offer:** the PO received for it.
+  - **On an order confirmation:** a copy of the offer's PO.
+  - **On an invoice:** a copy of the PO number and date. `po_attachment` stays empty on invoices.
+- Bounds:
+  - `po_number`: use the same validation primitive as `reference` (stripped, at most its length; non-empty when given).
+  - `po_date`: `v.ISODate`.
+  - `po_attachment`: the attachment-id primitive that `attachment` fields use elsewhere.
+- Add the fields to the strict `DocumentIn` and to the lenient response model.
+- **Guards are triggers, not CHECKs.** `Dialect.guard_sql` generates them from `schema.py` `GUARDS`, and a test
+  keeps them equal. That is how `0016-guards`, `0017-reference_guards` and `0018-project_planning` do it, so no table
+  rebuild is needed:
+  - `po_date` joins `_DATE_COLUMNS` of `offers` and `invoices`, and of the new table (`schema.py` ~595);
+  - add an `implies` guard `po_attachment` set ⇒ `po_number` set for the three tables, through the helper used by the
+    planning guards (~708);
+  - add the new table to the `unique` number guard and the `service_order` guard tuples (~634, ~649);
+  - add its references to `_REFERENCES`: `offer_id → offers`, `customer_id → customers`, `project_id → projects`.
+- The migration file holds:
+  - the `ALTER TABLE ... ADD COLUMN` statements;
+  - the `CREATE TABLE` and indexes for `order_confirmations`;
+  - the generated trigger SQL for every new guard. Copy it from `guard_sql` output, as 0016–0018 did.
+- The migrated SQLite database must equal `schema.py`. The drift test checks this.
+- **Invoices:** `po_attachment` on an invoice POST or PUT → 422 `Invoices carry the PO number only.`
+
+### 1.2 New table `order_confirmations`
+
+- `_document_table("order_confirmations")`, with the same columns and indexes as offers.
+- Every guard that `schema.py` applies `for t in ("invoices", "offers")` also applies to `order_confirmations`
+  (~634, ~649): unique number per table, date formats, amounts, references.
+- Reference checks: `offer_id → offers`, `customer_id → customers`, `project_id → projects`.
+- **Collection sites.** Each site is assigned to a work package (WP).
+
+| Site | Change | WP |
+|---|---|---|
+| `core/models.py` ~1826 collection → (model, In-model) map | add `order_confirmations` | OC1 |
+| `core/repository/schema.py` table list, `_DATE_COLUMNS`, `_REFERENCES`, guard tuples, all-tables list ~742 | add | OC1 |
+| `core/repository/importer.py:63` `NUMBERED` and `:162` project refs | add | OC5a |
+| `core/rights.py` ~114 collection → area | `order_confirmations → offers` | OC2 |
+| `core/service/numbering.py` `TYPES`, `_NUMBER_COLLECTIONS` | add | OC2 |
+| `api/routers/records.py:15` `WARNED` | add | OC3 |
+| `core/service/records.py` :156 document handling, :365 project usage count, :424 `_PROJECT_REF_COLLECTIONS` | add | OC3 |
+| `core/service/project_customer.py` `PROJECT_CUSTOMER_COLLECTIONS` | add | OC3 |
+| `core/service/sanity.py` `CHECKED` and :54 | add (document rules, kind `order_confirmation`) | OC3 |
+| `api/deps.py:126` numbering context | add | OC3 |
+| `core/service/integrity.py`: `_DOC_COLLS` :238, number checks :305, ref map :136, **`_ATTACHMENT_FIELDS` :670 becomes coll → tuple of fields**, with `po_attachment` for offers and order confirmations | add | OC5a |
+| `core/service/transfer/importer.py`: ref map :48, **`ATTACHMENT_COLUMNS` :65** (+ `("offers","po_attachment")`, `("order_confirmations","po_attachment")`), numbering re-seed :520–528 | add | OC5b |
+| `core/service/transfer/upgrades.py:19` `_PROJECT_REFS` | add | OC5b |
+
+The export already copies every stored attachment (`transfer/export.py` ~161), so it needs no change. The
+round-trip test proves the PO file survives.
+- **Not included:** the CSV document importer (`importer/service.py`, `routers/imports.py`, CLI `--type`) and the
+  document scan. No import of order confirmations.
+
+### 1.3 Statuses of an order confirmation
+
+`draft` → (finalize) `final` → `sent`, plus `cancelled`. These are the invoice rules of alpha.9 B1/R1 **without**
+`paid`, `accepted`, `rejected` and reopen:
+
+- A PUT may set `final` → `sent` / `cancelled`, and `sent` ↔ `cancelled`.
+- A PUT may not set `final` from another status, nor `draft` on a numbered document (409).
+- `paid`, `accepted` and `rejected` give 422.
+- A numbered order confirmation cannot be deleted (409, "cancel it instead"). A draft can be deleted.
+- Order confirmations are **not money**. They never count in revenue, VAT, receivables or the planner.
+
+## 2. Numbering
+
+- New document type `order_confirmation` → collection `order_confirmations` in `numbering.TYPES`.
+- Settings `order_confirmation_pattern` (default `AB-{year}-{n:04d}`) and `order_confirmation_reset` (default `yearly`)
+  in `core/settings.py` defaults and in `effective_settings`. The settings PUT refuses them like the other numbering
+  keys, so changes go through `/api/numbering`.
+- `numbering_shared` keeps meaning offers + invoices only. Order confirmations always have their own counter.
+- `GET /api/numbering/{preview,status,log}?type=order_confirmation` and `PUT /api/numbering` accept the new type.
+  The numbering page gets a third tab or select entry, *Order confirmations*.
+- Allocation is gapless and happens in the finalize transaction, as for invoices.
+- The transfer importer's numbering re-seed (`transfer/importer.py` ~520) includes the new type.
+
+## 3. API
+
+### 3.1 Recording the PO
+
+`POST /api/offers/{id}/order`, body `OrderIn {po_number, po_date, po_attachment?}`. All fields are strict; `po_number`
+and `po_date` are required.
+
+- The offer must have a number and a status of `sent` or `accepted`. Otherwise: 409 `Finalize and send the offer
+  first.`
+- It sets the three fields on the offer and returns the offer (`DocumentResult`).
+- Calling it again overwrites the PO. This is refused with 409 while a **numbered, not cancelled** order confirmation
+  of this offer exists: `The order confirmation <n> quotes this PO; cancel it first.`
+- `po_attachment` must name an existing attachment (uploaded before through `POST /api/attachments`). Unknown → 422.
+- Rights: `Needs("offers", "write")`.
+- The PDF/photo upload uses the existing upload route. Its type and size rules apply unchanged.
+- **Offer status:** recording the PO sets the offer to **`accepted`** when it was `sent`.
+  - Why: a customer order means the deal is won, so the offer must leave the planner's tentative pipeline, which only
+    counts `sent` offers.
+  - It does **not** create the project or contract. That stays the next step (§3.5).
+
+### 3.2 Creating the order confirmation
+
+`POST /api/offers/{id}/to-order-confirmation`, no body. Rights: `Needs("offers", "write")`.
+
+- Requires a PO on the offer. Otherwise: 409 `Record the customer's order (PO) first.`
+- Refused with 409 when the offer already has an order confirmation that is not cancelled:
+  `The order confirmation <n or "draft"> already exists.`
+- Creates a **draft** in `order_confirmations` with:
+  - copied from the offer: `customer_id`, `project_id`, `lines`, `template_id`, `vat_rate`, `language`, `title`,
+    `reference`, `po_number`, `po_date`, `po_attachment`;
+  - `offer_id = id` and `date = today`;
+  - `service_from` / `service_to` from the offer's `plan.start` / `plan.end` when set.
+- It runs through `prepare_document` like the other documents, and the same project/customer checks as
+  `offer_to_invoice` apply.
+
+### 3.3 Order confirmation records
+
+- Generic record routes `/api/order_confirmations` (list, get, PUT, DELETE), with rights area **offers**. Rights map
+  `order_confirmations → offers`; no new area.
+- `POST /api/order-confirmations/{id}/finalize`: the number plus `draft → final`, as for invoices.
+- `GET /api/order-confirmations/{id}/pdf`.
+- **Exact paths.** The record router is registered with the prefix `/{coll}`, so the collection name keeps its
+  underscore everywhere:
+  - `/api/order_confirmations`;
+  - `/api/order_confirmations/{rid}`;
+  - `POST /api/order_confirmations/{rid}/finalize`;
+  - `GET /api/order_confirmations/{rid}/pdf`.
+
+### 3.4 PO number on invoices
+
+- `offer_to_invoice` copies `po_number` and `po_date` from the offer.
+- `invoice_from_time` copies them when the project has an `offer_id` whose offer has a PO.
+- They stay editable on the invoice (PUT).
+
+### 3.5 Contract from the offer
+
+- The existing `POST /api/offers/{id}/accept` (project + contract) now works on a `sent` **or** `accepted` offer.
+  - It refuses with 409 when a contract with this `offer_id` already exists:
+    `The contract for this offer already exists.` Today a second accept would create a second project.
+  - Without a PO it works as before, so the PO stays optional for that path.
+- The web label becomes **Create contract & project**. The button is shown while no contract with this `offer_id`
+  exists.
+
+### 3.6 Contract fulfilment suggestion
+
+`GET /api/contracts/closing` → `{<contract id>: {value, invoiced, open, all_paid, ready}}` for every contract with
+status `confirmed`. Rights: `Needs("contracts")`.
+
+- **value** and **invoiced** use the planner Overview's attribution (`planner/load.py _invoiced`): the invoices of
+  the contract's project whose date lies in the contract period, minus draft and cancelled. Money is decimal strings
+  with two places.
+  - The closing service builds the `Item`s itself, for **every** confirmed contract, and calls `_invoiced` directly.
+  - It does **not** use `load()`. `load()` drops contracts of `CLOSED_PROJECT` projects and applies the weeks horizon.
+  - value = hours × rate:
+    - `total_hours` contracts: total_hours × rate;
+    - `hours_per_week` contracts: hours_per_week × the number of workdays in the period ÷ 5, through the same helper
+      the Overview uses for `value`.
+- **open** = value − invoiced.
+- **all_paid**: every invoice attributed to the contract has status `paid`. False when there is none.
+- **ready**: `open <= 0.00`, at least one attributed invoice exists, and `all_paid` is true.
+- A contract without a value (no rate, or no hours) is never `ready`.
+- *Fulfilled* is the existing contract PUT with `status: "done"`. There is no new route.
+
+## 4. PDF (`core/documents.py`)
+
+- `render(store, "order_confirmation", doc)`:
+  - title `Auftragsbestätigung` / `Order confirmation` (LABELS);
+  - the number and date block like an offer;
+  - two reference lines under the title:
+    - `Ihre Bestellung <po_number> vom <po_date>` / `Your order <po_number> of <po_date>`;
+    - `Unser Angebot <offer number> vom <offer date>` / `Our offer <offer number> of <offer date>`, when the offer
+      exists;
+  - `service_from`–`service_to` as *Leistungszeitraum* / *Service period* when set;
+  - the lines and totals like the offer.
+  - The template intro is `intro_order_confirmation`. Its default is `Vielen Dank für Ihren Auftrag. Wir bestätigen
+    ihn zu folgenden Bedingungen:` / `Thank you for your order. We confirm it on the following terms:`. Add
+    `intro_order_confirmation` and `outro_order_confirmation` to the template models (In + response, same bounds as
+    `intro_offer`).
+- Invoice and offer PDFs print `Ihre Bestellung <po_number> vom <po_date>` under the title when `po_number` is set.
+  On an offer this only happens once a PO is recorded, which is harmless.
+- A draft order confirmation is marked `ENTWURF` / `DRAFT` like the other drafts. A cancelled one gets the alpha.9
+  cancelled stamp with `L["cancelled_note_oc"]` = `Diese Auftragsbestätigung wurde storniert.` / `This order
+  confirmation was cancelled.`
+
+## 5. Web
+
+- **Sales:**
+  - a third list, **Order confirmations** (`#/sales/order_confirmations`), next to Offers and Invoices, with number,
+    customer, date, PO number and status pill (draft / not sent / sent / cancelled);
+  - the editor is the existing document editor with `coll = order_confirmations`, and behaves like the invoice editor
+    of alpha.9 (finalize → *not sent* banner, *Mark as sent*, status select *Cancelled*);
+  - no *Paid*, no reopen, no *Invoice from time*.
+- **Offer editor:**
+  - **Record order (PO)…** (`data-a="docRecordPo"`), shown when the offer is numbered and sent or accepted. A form
+    with PO number, PO date and an optional file. The file is uploaded first through the attachments upload, then
+    `POST offers/{id}/order` is called.
+  - With a PO recorded, a line shows `Customer order <po_number> of <date>` and a link to the file.
+  - **→ Order confirmation** (`data-a="docToOc"`), shown when a PO exists and no non-cancelled order confirmation
+    exists. It creates the draft and opens it.
+  - A **progress strip** at the top of a numbered offer: `Offer ✓ → PO → Order confirmation → Contract → Invoices →
+    Paid → Fulfilled`.
+    - A step is ✓ when it is done (PO recorded; an order confirmation sent; a contract with this `offer_id`; at least
+      one non-draft invoice with this `offer_id`, or of the contract's project; all those paid; contract `done`).
+    - The current step is highlighted. Every done step links to its record.
+- **Contract lists** (Planning → Contracts and the project page):
+  - the pill shows **Fulfilled** for `done`;
+  - a confirmed contract with `ready` from `GET /api/contracts/closing` shows the pill **Ready to close** and a button
+    **Mark fulfilled** (`data-a="contractFulfil"`, PUT `status: "done"`, after a confirm()). It is shown only with
+    contracts write rights.
+  - The contract dialog shows the PO number of its offer, read-only.
+- New actions are added to `WRITE_ACTIONS`.
+
+## 6. Tests
+
+- **Backend** `tests/backend/test_order_confirmation.py`:
+  - **PO route:** rights, 409s, overwrite, attachment existence.
+  - **to-order-confirmation:** fields copied, the 409s.
+  - **finalize:** numbering `AB-2026-0001`; its own counter even with `numbering_shared`.
+  - **Transitions:** 1.3.
+  - **Delete:** the rules.
+  - **No money:** revenue, VAT and receivables are unchanged by order confirmations.
+  - **PO copied to invoices:** both paths.
+  - **Closing:** oracle. A contract of 40 h × 100.00 = 4,000.00 value with invoices 2,500.00 (paid) + 1,500.00 (sent)
+    gives open 0.00, all_paid false, ready false. After the second is paid, ready is true. A contract with an invoice
+    outside its period is not counted.
+- **PDF:** title, PO and offer reference lines (de/en), the PO line on invoices, the draft mark, the cancelled stamp.
+- **Migration:**
+  - the chain/drift tests pass;
+  - an alpha.8 database upgrades;
+  - `check-db` stays clean on demo data.
+- **Transfer:** export/restore round-trip with an order confirmation and a PO attachment.
+- **Browser** `tests/web/test_order_confirmation_ui.py`: record PO with a file → → Order confirmation → finalize →
+  Mark as sent → the progress strip shows the steps → accept → invoice → paid → *Ready to close* → *Mark fulfilled* →
+  *Fulfilled*.
+- **Randomized models:** the stateful machine and `tests/web/e2e_random/test_api_random.py` know the new collection,
+  the PO route, to-order-confirmation, finalize and the transitions. The user journeys get one optional
+  order-confirmation step.
+
+## 7. Work packages (in order; one implementer each, Sonnet)
+
+| WP | Needs | Files |
+|---|---|---|
+| OC1 schema | – | `core/repository/schema.py`, the three new `core/schema/migrations/<dialect>/NNNN-order_confirmations.sql`, `core/models.py`, `tests/backend/test_order_confirmation_schema.py` |
+| OC2 numbering + rights | OC1 | `core/service/numbering.py`, `core/settings.py`, `core/rights.py`, `api/routers/numbering.py`, `tests/backend/test_rbac.py`, `tests/backend/test_order_confirmation_numbering.py` |
+| OC3 services + routes | OC2, after alpha.9 R1 merged | `core/service/sales.py`, `core/service/records.py`, `api/routers/sales.py`, `api/routers/records.py`, `tests/backend/test_order_confirmation.py`, `api/openapi.json` |
+| OC3b small sites | OC3 | `core/service/project_customer.py`, `core/service/sanity.py`, `api/deps.py`, `tests/backend/test_order_confirmation_sites.py` |
+| OC4 PDF | OC1 | `core/documents.py`, `tests/backend/test_order_confirmation_pdf.py` (template model fields belong to OC1) |
+| OC5a integrity + repo importer | OC1, after alpha.9 G/R1 merged | `core/service/integrity.py`, `core/repository/importer.py`, `tests/backend/test_order_confirmation_integrity.py` |
+| OC5b transfer | OC1 | `core/service/transfer/importer.py`, `core/service/transfer/upgrades.py`, `tests/backend/test_order_confirmation_transfer.py` |
+| OC6 closing | – | `core/service/planner/load.py` (or a new `core/service/contract_closing.py`), the contracts router, `tests/backend/test_contract_closing.py` |
+| OC7 web | OC3, OC6 | `web/app2.js`, `web/app.js`, `web/numbering.js`, `web/style.css`, `tests/web/test_order_confirmation_ui.py` |
+| OC8 models | OC3 | `tests/backend/randomized/test_api_stateful.py`, `tests/web/e2e_random/test_api_random.py`, `tests/web/e2e_random/test_user_journeys_random.py` |
+
+## 8. Impact on 0.5.0-alpha.1 (#196)
+
+- The new migration becomes part of main's chain. #196 rebases the `requires` of its first migration onto it, as
+  AGENTS.md says.
+- Order confirmations are not posted to the journal.
+- The invoice `po_number` maps to the DATEV/e-invoice buyer reference later (BT-13). Recorded in #216.
+- "All paid" in §3.6 becomes derived from payments in 0.5 (`open_amount` ≤ 0), not from status `paid`. Recorded in
+  #216.

@@ -2,7 +2,9 @@
 
 Status: decided (architect, 2026-11-30), maintainer answers of 2026-11-30 included. Review tier: **Full** (PNG parsing of
 outside input, invoice status = money figures). Code and test passes on Sonnet, the logic pass on Opus.
-No database migration: alpha.8 and alpha.9 open the same data folder.
+This part needs no database migration. alpha.9 also ships the customer order (PO), order confirmation and contract
+fulfilment work (`docs/specs/order-confirmation.md`, stacked branch `feat/order-confirmation`), and that work **adds a
+migration**: once upgraded, an alpha.9 data folder cannot be opened by alpha.8.
 
 ## Maintainer reports (alpha.8)
 
