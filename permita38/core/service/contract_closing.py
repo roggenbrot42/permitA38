@@ -61,8 +61,9 @@ def _attribute(
 ) -> tuple[dict[str, Decimal], dict[str, list[str]]]:
     """Net and statuses of the invoices (draft and cancelled ones are ignored) per contract.
 
-    An invoice counts for contract C when it names C's offer (`offer_id` on both), else when it is on C's project and
-    its `service_to` (else `date`) lies in [C.start, C.end + 60 days]; the earliest-ending such contract wins.
+    An invoice counts for contract C when it names C's offer (`offer_id` on both). An invoice without `offer_id`
+    counts when it is on C's project and its `service_to` (else `date`) lies in [C.start, C.end + 60 days]; the
+    earliest-ending such contract wins. An invoice that names an offer without a contract counts for no contract.
     """
     by_offer: dict[str, Item] = {}
     by_project: dict[str, list[Item]] = {}
@@ -77,8 +78,9 @@ def _attribute(
     for inv in store.list("invoices"):
         if inv.get("status") in NOT_INVOICED:
             continue
-        target = by_offer.get(inv.get("offer_id") or "")
-        if target is None:
+        if inv.get("offer_id"):  # an invoice that names an offer counts only for that offer's contract (R2.2)
+            target = by_offer.get(inv["offer_id"])
+        else:
             day = calc.d(inv.get("service_to")) or calc.d(inv.get("date"))
             if day is None:
                 continue

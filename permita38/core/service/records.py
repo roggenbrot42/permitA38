@@ -104,6 +104,9 @@ class RecordService:
     def create(self, me: dict, coll: str, data: dict) -> dict:
         self._check(coll)
         data = {k: v for k, v in data.items() if k not in ("id", "created", "updated")}
+        if coll == "order_confirmations":  # check and save in one transaction, like to-order-confirmation (R2.5)
+            with self.store.transaction():
+                return self._write(me, coll, data, None)
         return self._write(me, coll, data, None)
 
     def update(self, me: dict, coll: str, rid: str, data: dict) -> dict:
@@ -165,6 +168,7 @@ class RecordService:
                 raise ServiceError(422, "Invoices carry the PO number only.")
             if coll == "order_confirmations":
                 self._check_order_confirmation_links(data, old)
+                self._keep_order_confirmation_po(data, old)
             check_billable_project(self.store, data, old)
             self._check_vat_rates(data.get("vat_rate"), *(ln.get("vat") for ln in data.get("lines") or []))
             data = self.prepare_document(data, old, coll)
@@ -324,6 +328,18 @@ class RecordService:
         att = data.get("po_attachment")
         if att and (old is None or old.get("po_attachment") != att) and self.store.attachment_path(att) is None:
             raise ServiceError(422, "Unknown attachment")
+
+    def _keep_order_confirmation_po(self, data: dict, old: dict | None) -> None:
+        """The PO of an order confirmation is the offer's: kept on PUT, taken from the offer on a generic POST (R2.4)."""
+        keys = ("po_number", "po_date", "po_attachment")
+        for k in keys:
+            data.pop(k, None)
+        src = old
+        if old is None:
+            src = self.store.get("offers", data["offer_id"]) if data.get("offer_id") else None
+        for k in keys:
+            if src and src.get(k) is not None:
+                data[k] = src[k]
 
     def _check_reactivation(self, old: dict) -> None:
         """cancelled -> sent is refused while another live order confirmation exists or the offer's PO differs."""
