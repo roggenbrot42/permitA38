@@ -242,13 +242,15 @@ def test_date_may_move_within_the_number_period_in_any_order(boss_client, make_o
 
 def test_draft_can_be_deleted_numbered_cannot(boss_client, make_oc):
     _, draft = make_oc(finalize=False)
-    assert boss_client.delete(f"/api/order_confirmations/{draft['id']}").status_code == 204
+    r = boss_client.delete(f"/api/order_confirmations/{draft['id']}")
+    assert r.status_code == 204
     assert boss_client.get(f"/api/order_confirmations/{draft['id']}").status_code == 404
     _, fin = make_oc()
     r = boss_client.delete(f"/api/order_confirmations/{fin['id']}")
     assert r.status_code == 409 and "cancel it instead" in r.json()["detail"]
     assert put_status(boss_client, fin["id"], "cancelled").status_code == 200
-    assert boss_client.delete(f"/api/order_confirmations/{fin['id']}").status_code == 409
+    r = boss_client.delete(f"/api/order_confirmations/{fin['id']}")
+    assert r.status_code == 409
 
 
 def test_project_with_an_order_confirmation_cannot_be_deleted(boss_client, cust, make_oc):
@@ -408,7 +410,8 @@ def test_cancelled_confirmation_cannot_be_resent_while_another_is_live(boss_clie
     assert r.status_code == 409, r.text
     assert "already exists" in r.json()["detail"]
     # without the other one it works again
-    assert boss_client.delete(f"/api/order_confirmations/{second.json()['id']}").status_code in (200, 204)
+    r = boss_client.delete(f"/api/order_confirmations/{second.json()['id']}")
+    assert r.status_code in (200, 204)
     assert put_status(boss_client, oc["id"], "sent").status_code == 200
 
 
