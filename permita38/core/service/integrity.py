@@ -326,6 +326,34 @@ def _sequence_numbers(ctx: Ctx) -> dict[tuple[str, str], list[int]] | None:
     return out
 
 
+def rule_numbering_date_order(ctx: Ctx) -> Iterable[Finding]:
+    """Invoice numbers and dates rise together (docs/specs/alpha9-fixes.md N): one finding per inverted neighbour pair."""
+    patterns = _patterns(ctx)
+    if patterns is None:
+        return
+    pattern, reset = patterns["invoices"]
+    groups: dict[str, list[tuple[int, date, dict]]] = {}
+    for d in ctx.rows("invoices"):
+        number, day = d.get("number"), _day(d.get("date"))
+        if not isinstance(number, str) or day is None:
+            continue
+        n = pattern.match(number)
+        if n and pattern.date_consistent(number, day):
+            groups.setdefault(period_key(reset, day), []).append((n, day, d))
+    for _period, entries in sorted(groups.items()):
+        entries.sort(key=lambda e: (e[0], e[1]))
+        for (n1, d1, a), (n2, d2, b) in zip(entries, entries[1:]):
+            if d2 < d1 and n1 != n2:
+                yield Finding(
+                    "numbering.date_order",
+                    WARNING,
+                    "invoices",
+                    b.get("id"),
+                    "date",
+                    f"{b['number']} is dated {d2.isoformat()}, before {a['number']} ({d1.isoformat()})",
+                )
+
+
 def _today() -> date:
     return date.today()
 
@@ -709,6 +737,7 @@ RULES: list[Callable[[Ctx], Iterable[Finding]]] = [
     rule_numbering_state,
     rule_numbering_sequence_behind,
     rule_numbering_gap,
+    rule_numbering_date_order,
     rule_state_final_past_period,
     rule_money_line_amount,
     rule_money_expense_itemised,

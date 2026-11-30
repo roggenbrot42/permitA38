@@ -315,12 +315,16 @@ class RecordService:
             raise ServiceError(409, "A numbered invoice cannot go back to draft.")
         old_day, new_day = _parse_date(old.get("date")), _parse_date(doc.get("date"))
         if old_day and new_day and old_day != new_day:
-            period = NumberingService(self.store).date_change_allowed("invoices", old["number"], old_day, new_day)
+            numbering = NumberingService(self.store)
+            period = numbering.date_change_allowed("invoices", old["number"], old_day, new_day)
             if period:
                 raise ServiceError(
                     409,
                     f"The number {old['number']} belongs to {period}; keep the date in that period or cancel the invoice.",
                 )
+            msg = numbering.date_order_violation("invoices", old["number"], new_day, old.get("id"))
+            if msg:
+                raise ServiceError(409, msg, body={"code": "numbering.date_order"})
 
     def prepare_document(self, doc: dict, old: dict | None, coll: str = "invoices") -> dict:
         coll_is_invoice = coll == "invoices"
