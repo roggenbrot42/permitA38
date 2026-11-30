@@ -364,6 +364,34 @@ status `confirmed`. Rights: `Needs("contracts")`.
   - an invoice dated 30 days after the end counts, one 61 days after does not;
   - the closing route without `invoices` read gives 403.
 
+## R2. Decisions after the re-review of R1 (architect, 2026-11-30)
+
+- **R2.1** `_accept_offer` also sets `project_id` on the offer's live order confirmation when that confirmation has
+  none. Sequence: an order confirmation made before accept.
+- **R2.2** Closing rule (b), project and date, applies only to invoices **without** `offer_id`. An invoice that names
+  an offer counts only for a contract of that offer (rule (a)). If that offer has no contract, it counts for no
+  contract. This replaces "failing that" in R1.5.
+- **R2.3 Accept button in the web.** It shows only for a numbered offer that meets one of these:
+  - status `sent`;
+  - status `accepted` with no contract and no project linked to it, neither by a contract's or project's `offer_id`
+    nor by the offer's own `project_id`.
+  A rejected or draft offer never shows it.
+- **R2.4** An order confirmation's `po_number`, `po_date` and `po_attachment` are copied from the offer and cannot be
+  changed by a PUT. They are kept like the offer's (R1.4). A generic POST of an order confirmation takes them from its
+  offer, not from the client.
+- **R2.5** The generic order-confirmation POST runs check and save in one `store.transaction()`, like
+  `to-order-confirmation`.
+- **R2.6** `check()` reports a stored duplicate pattern as a warning `pattern_clash` on every call; it does not
+  refuse. The shared-numbering exemption for invoices and offers is confirmed: with `numbering_shared` they count one
+  sequence, so the same pattern is legitimate.
+- **R2.7** The time-invoice PO (R1.7) also counts offers linked through `offer.project_id`.
+- **R2.8 Tests:**
+  - the main path test continues to `GET /contracts/closing` → ready;
+  - an order confirmation made before accept gets the project;
+  - an invoice of a planless second offer on the same project does not count for the first offer's contract;
+  - an OC PUT cannot change the PO;
+  - a stored duplicate pattern warning.
+
 ## 7. Work packages (in order; one implementer each, Sonnet)
 
 | WP | Needs | Files |
