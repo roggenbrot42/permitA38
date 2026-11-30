@@ -343,6 +343,8 @@ class NumberingService:
             raise ServiceError(400, str(e)) from None
         if next_number is not None and not 1 <= next_number <= MAX_NUMBER:
             raise ServiceError(400, "The next number must be between 1 and 1000000000")
+        if pattern is not None and self._same_pattern_elsewhere(cfg, new_pattern_text):
+            raise ServiceError(400, "Invoices, offers and order confirmations need different patterns.")
         day = self.clock()
         new_cfg = NumberConfig(cfg.coll, new_pattern_text, new_reset, cfg.shared)
         period = period_key(new_reset, day)
@@ -404,6 +406,18 @@ class NumberingService:
             "highest_in_period": highest,
             "warnings": warnings,
         }
+
+    def _same_pattern_elsewhere(self, cfg: NumberConfig, text: str) -> bool:
+        """True when another document type already uses ``text``. Invoices and offers may share a pattern while
+        their numbering is shared (they count on one sequence then)."""
+        st = effective_settings(self.store.settings())
+        for coll, key in _SETTING_KEYS.items():
+            if coll == cfg.coll or st[f"{key}_pattern"] != text:
+                continue
+            if cfg.shared and coll in _SHARED_COLLECTIONS:
+                continue
+            return True
+        return False
 
     def update(
         self,
