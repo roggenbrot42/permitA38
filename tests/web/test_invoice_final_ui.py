@@ -52,7 +52,7 @@ def test_final_invoice_flow(browser, srv):
     assert pg.locator("h1 .pill").inner_text() == "not sent"
     assert "not sent yet. You can still change it" in pg.locator(".banner.info").inner_text()
     assert pg.locator('button[data-a="docReopen"]').count() == 0
-    assert pg.locator('[data-change="docStatus"] option[value="final"]').count() == 0
+    assert pg.locator('[data-change="docStatus"]').count() == 0
 
     pg.fill("#d_title", "Demo job edited")
     pg.click('button[data-a="docSave"]')
