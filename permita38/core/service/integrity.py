@@ -236,7 +236,7 @@ def rule_ref_project_customer(ctx: Ctx) -> Iterable[Finding]:
 
 # ---------------------------------------------------------------------------------------------- 4. numbering
 _DOC_COLLS = ("invoices", "offers")
-_FINAL_INVOICE = ("sent", "paid", "cancelled")
+_FINAL_INVOICE = ("final", "sent", "paid", "cancelled")
 
 
 def _day(value: Any) -> date | None:
