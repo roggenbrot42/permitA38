@@ -351,6 +351,8 @@ class Settings(BaseModel):
     offer_pattern: str = "AN-{year}-{n:04d}"
     invoice_reset: str = "yearly"  # never | yearly | monthly (see core/numbering.py)
     offer_reset: str = "yearly"
+    order_confirmation_pattern: str = "AB-{year}-{n:04d}"
+    order_confirmation_reset: str = "yearly"
     numbering_shared: bool = False  # invoices and offers share one sequence
     planning_min_rate: float = 0
     planning_default_win_probability: float = 100
@@ -930,6 +932,8 @@ class SettingsIn(v.StrictRecord):
     offer_pattern: Annotated[str, StringConstraints(max_length=100)] = "AN-{year}-{n:04d}"
     invoice_reset: Literal["never", "yearly", "monthly"] = "yearly"
     offer_reset: Literal["never", "yearly", "monthly"] = "yearly"
+    order_confirmation_pattern: Annotated[str, StringConstraints(max_length=100)] = "AB-{year}-{n:04d}"
+    order_confirmation_reset: Literal["never", "yearly", "monthly"] = "yearly"
     numbering_shared: bool = False
     planning_min_rate: v.Rate = 0
     planning_default_win_probability: v.Percent = 100
@@ -956,7 +960,7 @@ class SettingsIn(v.StrictRecord):
             raise ValueError("is not a German federal state code")
         return value
 
-    @field_validator("invoice_pattern", "offer_pattern")
+    @field_validator("invoice_pattern", "offer_pattern", "order_confirmation_pattern")
     @classmethod
     def _numbering_pattern(cls, value: str) -> str:
         try:

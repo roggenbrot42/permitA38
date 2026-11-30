@@ -243,6 +243,11 @@ EXPECTED: dict[tuple[str, str], tuple[str, str, bool]] = {
     ("GET", "/api/offers/{rid}"): ("offers", "read", False),
     ("PUT", "/api/offers/{rid}"): ("offers", "write", False),
     ("DELETE", "/api/offers/{rid}"): ("offers", "write", False),
+    ("GET", "/api/order_confirmations"): ("offers", "read", False),
+    ("POST", "/api/order_confirmations"): ("offers", "write", False),
+    ("GET", "/api/order_confirmations/{rid}"): ("offers", "read", False),
+    ("PUT", "/api/order_confirmations/{rid}"): ("offers", "write", False),
+    ("DELETE", "/api/order_confirmations/{rid}"): ("offers", "write", False),
     ("GET", "/api/invoices"): ("invoices", "read", False),
     ("POST", "/api/invoices"): ("invoices", "write", False),
     ("GET", "/api/invoices/{rid}"): ("invoices", "read", False),
@@ -670,6 +675,17 @@ def test_migration_renames_member_to_employee_and_keeps_boss(tmp_path):
             # the incoming_offers and trips tables (and their indexes) were dropped above already
             ' DROP INDEX IF EXISTS "idx_incoming_offers_project"; DROP INDEX IF EXISTS "idx_trips_project";'
             ' DROP INDEX "idx_timers_project";'
+        )
+    if "order_confirmations" in [m.name for m in chain[chain.index(roles_mig) + 1 :]]:
+        raw.executescript(
+            'DROP TABLE "order_confirmations";'
+            + "".join(
+                f'ALTER TABLE "{t}" DROP COLUMN "{c}";'
+                for t in ("offers", "invoices")
+                for c in ("po_number", "po_date", "po_attachment")
+            )
+            + 'ALTER TABLE "templates" DROP COLUMN "intro_order_confirmation";'
+            ' ALTER TABLE "templates" DROP COLUMN "outro_order_confirmation";'
         )
     raw.commit()
     raw.close()
