@@ -90,17 +90,34 @@ def find_date(lines: list[textrules._Line]) -> str | None:
     return None
 
 
-def customer_match(text: str, name: str | None, vat_id: str | None, others: list[tuple[str, str]]) -> bool | None:
+MIN_NAME = 5
+
+
+def _has_word(flat_text: str, flat_name: str) -> bool:
+    """The name stands in the text on word boundaries (``flat`` = casefolded, whitespace collapsed)."""
+    return bool(flat_name) and re.search(r"(?<!\w)" + re.escape(flat_name) + r"(?!\w)", flat_text) is not None
+
+
+def customer_match(
+    text: str,
+    name: str | None,
+    vat_id: str | None,
+    others: list[tuple[str, str]],
+    own_company: str | None = None,
+) -> bool | None:
     """True when the customer's name or VAT id is in the text; false when another customer of the list is; else None.
-    ``others`` are (name, vat id) pairs of the other customers."""
+    ``others`` are (name, vat id) pairs of the other customers. Names match on word boundaries, case-insensitively; a
+    candidate name has at least ``MIN_NAME`` characters and is not part of our own company name."""
     flat, compact = _flat(text), _compact(text)
-    flat_name = _flat(name or "")
-    if (flat_name and flat_name in flat) or (vat_id and _compact(vat_id) in compact):
+    if _has_word(flat, _flat(name or "")) or (vat_id and _compact(vat_id) in compact):
         return True
+    own = _flat(own_company or "")
     for other_name, other_vat in others:
         n = _flat(other_name)
         o = _compact(other_vat)
-        if (len(n) >= 4 and n in flat) or (len(o) >= 6 and o in compact):
+        if len(n) >= MIN_NAME and not (own and n in own) and _has_word(flat, n):
+            return False
+        if len(o) >= 6 and o in compact:
             return False
     return None
 

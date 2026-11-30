@@ -39,6 +39,7 @@ def read_po(
     rid: Annotated[str, Path(pattern=v.ID_PATTERN)],
     body: PoReadIn,
     _: Annotated[dict, Needs("offers", "write")],
+    __: Annotated[dict, Needs("attachments", "read")],
     services: ServicesDep,
 ):
     return PoReadService(services.store, services.config).read(rid, body.po_attachment)
