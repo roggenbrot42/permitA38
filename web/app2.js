@@ -215,6 +215,21 @@ A.editTask = el => {
 };
 
 /* ================= OFFERS & INVOICES ================= */
+/** "Not sent" invoices whose VAT month (calendar month) or year has ended (docs/specs/alpha9-fixes.md G). Warns only. */
+const finalPastPeriod = (d, today = todayISO()) => d.status === 'final' && !!d.date && d.date < today.slice(0, 7) + '-01';
+const finalPastYear = (d, today = todayISO()) => finalPastPeriod(d, today) && d.date.slice(0, 4) < today.slice(0, 4);
+function finalPastText(n, m) {
+  return `${n} finalized ${n === 1 ? 'invoice' : 'invoices'} not sent although their VAT month has ended. Mark them as sent or cancel them before your VAT return.`
+    + (m ? ` ${m} of them ${m === 1 ? 'is' : 'are'} from an earlier year: resolve them before the year-end closing.` : '');
+}
+function finalPastBanner() {
+  if (!can('invoices')) return '';
+  const late = (S.d.invoices || []).filter(i => finalPastPeriod(i)), n = late.length;
+  if (!n) return '';
+  const m = late.filter(i => finalPastYear(i)).length;
+  return `<div class="banner ${m ? 'bad' : 'warn'}" data-banner="final-past-period"><a href="#/sales/invoices">${esc(finalPastText(n, m))}</a></div>`;
+}
+
 PAGES.sales = async (tab = 'invoices') => {
   await loadAll(['offers', 'invoices', 'customers', 'projects', 'entries']);
   await DS.load();   // document scan: the scans that wait for a check (docscan.js)
@@ -223,6 +238,7 @@ PAGES.sales = async (tab = 'invoices') => {
   const sum = (f) => S.d.invoices.filter(f).reduce((a, i) => a + docTotal(i), 0);
   return `<div class="head"><div><h1>Offers & Invoices</h1><div class="muted">Offer → accepted → project → invoice.</div></div><div class="row tight" style="flex:none">${DS.uploadButton()}<button data-a="newDoc" data-coll="offers">+ Offer</button><button class="primary" data-a="newDoc" data-coll="invoices">+ Invoice</button></div></div>
   ${DS.pageTop()}${DS.flaggedSection()}<div class="grid g3"><div class="card kpi warn"><div class="l">Unbilled work</div><div class="v">${eur(unbilled)}</div><a data-a="billTime" class="small">Invoice tracked time →</a></div><div class="card kpi"><div class="l">Outstanding</div><div class="v">${eur(sum(i => i.status === 'sent'))}</div></div><div class="card kpi bad"><div class="l">Overdue</div><div class="v">${eur(sum(i => i.status === 'sent' && i.due_date && i.due_date < todayISO()))}</div></div></div>
+  ${finalPastBanner()}
   <div class="tabs"><a href="#/sales/invoices" class="${tab === 'invoices' ? 'on' : ''}">Invoices</a><a href="#/sales/offers" class="${tab === 'offers' ? 'on' : ''}">Offers</a></div><div class="card">${docTable(rows)}</div>`;
 };
 A.newDoc = el => { location.hash = `#/doc/${el.dataset.coll}/new${el.dataset.cust ? '-' + el.dataset.cust : ''}`; };
@@ -267,6 +283,7 @@ PAGES.doc = async (coll, id) => {
     ${d.id && !isInv && d.number && d.status !== 'accepted' ? `<button data-a="docAccept">✓ Accepted → create project</button>` : ''}${d.id && !isInv ? `<button data-a="docToInvoice">→ Invoice</button>` : ''}</div></div>
   ${d.status === 'draft' && !d.number ? `<div class="banner info">This is a <b>draft</b>: it has no number yet, is not counted in revenue or planning, and the PDF is marked as a draft. It gets its ${isInv ? 'invoice' : 'offer'} number when you press <b>Finalize &amp; number</b>.${nextNoHTML}</div>` : ''}
   ${isInv && isFinal ? `<div class="banner info">Finalized as ${esc(d.number)}, not sent yet. You can still change it. Press Mark as sent once you have sent it.</div>` : ''}
+  ${isInv && isFinal && finalPastPeriod(d) ? `<div class="banner ${finalPastYear(d) ? 'bad' : 'warn'}">${esc(finalPastText(1, finalPastYear(d) ? 1 : 0))}</div>` : ''}
   ${locked ? '<div class="banner">This document has a number and was probably sent. Changing it now changes the PDF – only edit for corrections.</div>' : ''}
   <div class="card"><div class="grid g3"><div class="field"><label>Customer</label><select id="d_cust">${opt([['', '— choose —'], ...S.d.customers.map(c => [c.id, c.name])], d.customer_id)}</select></div>
     <div class="field"><label>Project</label><select id="d_proj">${opt(projectOptions(true, d.customer_id || '', d.project_id, true), d.project_id || '')}</select></div><div class="field"><label>Title / subject</label><input id="d_title" value="${esc(d.title || '')}"></div>
@@ -798,6 +815,7 @@ function taxBurdenCards(f, year, cur, s) {
 PAGES.money = async (year) => {
   // the API accepts 2000..2100 only: clamp a typed or stale route instead of showing a validation error
   year = Math.min(2100, Math.max(2000, Math.trunc(+year) || new Date().getFullYear()));
+  if (can('invoices')) await loadAll(['invoices']);
   const f = await api('GET', 'finance?year=' + year), s = S.settings, m = new Date().getMonth(), cur = year === new Date().getFullYear() ? f.months[m] : null;
   const T = f.totals, ta = f.tax_actual, tp = f.tax_projected;
   const red = !!f.redacted, th = v => v == null ? '–' : eur(v);   // non-boss: business figures only; null take-home = "–"
@@ -809,6 +827,7 @@ PAGES.money = async (year) => {
   return `<div class="head"><div><h1>Money & Taxes</h1><div class="muted">${esc(typeName)}${f.kleinunternehmer ? ' · Kleinunternehmer' : ''} · ${s.accounting === 'accrual' ? 'by invoice date' : 'by payment date (EÜR)'}</div></div>
     <div class="row tight" style="flex:none;align-items:center"><button data-a="goto" data-to="money/${year - 1}" ${year <= 2000 ? 'disabled' : ''}>←</button><b>${year}</b><button data-a="goto" data-to="money/${year + 1}" ${year >= 2100 ? 'disabled' : ''}>→</button></div></div>
   ${f.warnings.map(w => `<div class="banner">⚠ ${esc(w)}</div>`).join('')}
+  ${finalPastBanner()}
   ${!red && year === new Date().getFullYear() && !f.extrapolated ? '<div class="banner" id="not-extrapolated">Not yet extrapolated. The full-year estimate starts after 60 days of the year; until then the figures cover only the profit booked so far.</div>' : ''}
   ${cur ? (red ? `<div class="card" style="border-color:var(--accent)"><h2>Set aside for ${MN[m]} (so far)</h2><div class="grid g4"><div><div class="muted small">Profit this month</div><div style="font-size:22px;font-weight:700">${eur(cur.profit)}</div></div><div><div class="muted small">VAT to pay</div><div style="font-size:22px;font-weight:700">${eur(cur.vat_set_aside)}</div></div></div></div>` : `<div class="card" style="border-color:var(--accent)"><h2>Set aside for ${MN[m]} (so far)</h2><div class="grid g4"><div><div class="muted small">Profit this month</div><div style="font-size:22px;font-weight:700">${eur(cur.profit)}</div></div><div><div class="muted small">Tax reserve (${num(f.effective_rate * 100, 1)} %)</div><div style="font-size:22px;font-weight:700">${eur(cur.tax_set_aside)}</div></div><div><div class="muted small">VAT to pay</div><div style="font-size:22px;font-weight:700">${eur(cur.vat_set_aside)}</div></div><div><div class="muted small">Social insurance</div><div style="font-size:22px;font-weight:700">${eur(cur.social)}</div></div></div>
     <div style="margin-top:10px">→ You can take home about <b class="${cur.take_home != null && cur.take_home >= 0 ? 'free-good' : 'free-bad'}" style="font-size:20px">${th(cur.take_home)}</b> this month.</div></div>`) : ''}

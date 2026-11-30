@@ -326,6 +326,30 @@ def _sequence_numbers(ctx: Ctx) -> dict[tuple[str, str], list[int]] | None:
     return out
 
 
+def _today() -> date:
+    return date.today()
+
+
+def rule_state_final_past_period(ctx: Ctx) -> Iterable[Finding]:
+    """A finalized, not yet sent invoice outlives its VAT month (calendar month; docs/specs/alpha9-fixes.md G)."""
+    today = _today()
+    month_start = today.replace(day=1)
+    for d in ctx.rows("invoices"):
+        day = _day(d.get("date"))
+        if d.get("status") != "final" or day is None or day >= month_start:
+            continue
+        past_year = day.year < today.year
+        suffix = " (past the year end)" if past_year else ""
+        yield Finding(
+            "invoice.final_past_period",
+            WARNING,
+            "invoices",
+            d.get("id"),
+            "status",
+            f"invoice {d.get('number') or '?'} dated {day.isoformat()} is still not sent{suffix}",
+        )
+
+
 def rule_numbering_sequence_behind(ctx: Ctx) -> Iterable[Finding]:
     seq = _sequence_numbers(ctx)
     if seq is None:
@@ -685,6 +709,7 @@ RULES: list[Callable[[Ctx], Iterable[Finding]]] = [
     rule_numbering_state,
     rule_numbering_sequence_behind,
     rule_numbering_gap,
+    rule_state_final_past_period,
     rule_money_line_amount,
     rule_money_expense_itemised,
     rule_money_not_finite,
