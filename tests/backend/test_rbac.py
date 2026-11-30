@@ -227,6 +227,7 @@ EXPECTED: dict[tuple[str, str], tuple[str, str, bool]] = {
     ("PUT", "/api/entries/{rid}"): ("time", "write", False),
     ("DELETE", "/api/entries/{rid}"): ("time", "write", False),
     ("GET", "/api/contracts"): ("contracts", "read", False),
+    ("GET", "/api/contracts/closing"): ("contracts", "read", False),
     ("POST", "/api/contracts"): ("contracts", "write", False),
     ("GET", "/api/contracts/{rid}"): ("contracts", "read", False),
     ("PUT", "/api/contracts/{rid}"): ("contracts", "write", False),
