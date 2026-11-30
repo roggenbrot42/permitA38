@@ -371,7 +371,22 @@ async function persistDoc() {
   await loadAll([coll]); return r;
 }
 A.docSave = async () => { const wasNew = !DOC.id; const r = await persistDoc(); toast('Saved'); if (wasNew) location.hash = `#/doc/${DOC.coll}/${r.id}`; else render(); };
-A.docFinalize = async () => { await persistDoc(); const r = await api('POST', `${DOC.coll}/${DOC.id}/finalize`); DOC = { coll: DOC.coll, ...stripWarnings({ ...r }) }; toast(r.status === 'final' ? `Finalized as ${r.number} – not sent yet` : 'Finalized as ' + r.number); await loadAll([DOC.coll]); location.hash = `#/doc/${DOC.coll}/${r.id}`; render(); };
+A.docFinalize = async () => {
+  await persistDoc();
+  const url = `${DOC.coll}/${DOC.id}/finalize`;
+  let r;
+  try { r = await api('POST', url); }
+  catch (e) {
+    // numbering.date_order: the draft is dated before the last issued invoice; offer to move the date (message: "... is before <number> (<date>); ...")
+    const m = e.status === 409 && e.data?.code === 'numbering.date_order' && /is before (\S+) \((\d{4}-\d{2}-\d{2})\)/.exec(e.message);
+    if (!m) throw e;
+    const nd = m[2] > todayISO() ? m[2] : todayISO();
+    if (!confirm(`The invoice date is before the last issued invoice (${m[1]}, ${m[2]}). Set the date to ${nd} and finalize?`)) return;
+    const inp = $('#d_date'); if (inp) inp.value = nd; else DOC.date = nd;
+    await persistDoc();
+    r = await api('POST', url);
+  }
+ DOC = { coll: DOC.coll, ...stripWarnings({ ...r }) }; toast(r.status === 'final' ? `Finalized as ${r.number} – not sent yet` : 'Finalized as ' + r.number); await loadAll([DOC.coll]); location.hash = `#/doc/${DOC.coll}/${r.id}`; render(); };
 A.docDelete = async () => {
   if (!window.confirm('Delete this draft? This cannot be undone.')) return;
   const coll = DOC.coll;
