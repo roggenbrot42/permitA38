@@ -29,7 +29,12 @@ def repo(tmp_path):
     r.close()
 
 
-GUARD_MIGRATIONS = ("guards", "project_planning")  # the migrations that create guards
+# the migrations that create guards (reference guards: 0017, except those of order_confirmations, also in 0019)
+GUARD_MIGRATIONS = ("guards", "project_planning", "order_confirmations")
+
+
+def _in_refs_migration(g):
+    return g.kind == "reference" and g.table != "order_confirmations"
 
 
 def refused(code, fn, *args):
@@ -100,10 +105,11 @@ def test_sqlite_migration_file_is_exactly_the_generated_statements(tmp_path):
     d = SQLiteDialect()
     v1 = "".join(m.sql() for m in CHAIN if m.name in GUARD_MIGRATIONS)
     refs = next(m for m in CHAIN if m.name == "reference_guards").sql()
-    v1_statements = [s for g in GUARDS if g.kind != "reference" for s in d.guard_sql(g)]
-    ref_statements = [s for g in GUARDS if g.kind == "reference" for s in d.guard_sql(g)]
+    v1_statements = [s for g in GUARDS if not _in_refs_migration(g) for s in d.guard_sql(g)]
+    ref_statements = [s for g in GUARDS if _in_refs_migration(g) for s in d.guard_sql(g)]
     assert ref_statements
-    # every guard's SQL is in exactly one migration file: v1 and planner guards in 0016 and 0018, reference guards in 0017
+    # every guard's SQL is in exactly one migration file: v1, planner and order confirmation guards in 0016, 0018 and
+    # 0019, reference guards in 0017 (those of order_confirmations in 0019)
     for s in v1_statements:
         assert s in v1 and s not in refs
     for s in ref_statements:
@@ -119,8 +125,8 @@ def test_native_dialects_cover_every_guard(dialect):
     sql = "".join(m.sql() for m in migrations if m.name in GUARD_MIGRATIONS)
     ref_sql = next(m for m in migrations if m.name == "reference_guards").sql()
     for g in GUARDS:
-        want = ref_sql if g.kind == "reference" else sql
-        other = sql if g.kind == "reference" else ref_sql
+        want = ref_sql if _in_refs_migration(g) else sql
+        other = sql if _in_refs_migration(g) else ref_sql
         for s in d.guard_sql(g):
             assert s in want and s not in other  # exactly one migration file
     assert "CHECK" in sql and "UNIQUE INDEX" in sql
@@ -434,7 +440,8 @@ def test_migration_does_not_change_old_rows(old_db):
     repo.startup()
     after = {t: repo.conn.execute(f'SELECT * FROM "{t}" ORDER BY id').fetchall() for t in before}
     repo.close()
-    assert after == before
+    # the migration appends the po_* columns to invoices: compare the old columns
+    assert {t: [row[: len(before[t][0])] if before[t] else row for row in rows] for t, rows in after.items()} == before
     assert sum(len(v) for v in before.values()) == 4
 
 
