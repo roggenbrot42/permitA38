@@ -22,9 +22,12 @@ from permita38.core.numbering import MAX_NUMBER, Pattern, PatternError, parse_pa
 from permita38.core.repository import Repository
 from permita38.core.settings import effective_settings
 
-TYPES = {"invoice": "invoices", "offer": "offers"}
+TYPES = {"invoice": "invoices", "offer": "offers", "order_confirmation": "order_confirmations"}
 PREVIEW_COUNT = 5
-_NUMBER_COLLECTIONS = ("invoices", "offers")
+_NUMBER_COLLECTIONS = ("invoices", "offers", "order_confirmations")
+#: the collections that can share one counter (``numbering_shared``); order confirmations always count on their own
+_SHARED_COLLECTIONS = ("invoices", "offers")
+_SETTING_KEYS = {"invoices": "invoice", "offers": "offer", "order_confirmations": "order_confirmation"}
 
 
 @dataclass(frozen=True)
@@ -41,7 +44,7 @@ def coll_for(doc_type: str) -> str:
         return doc_type
     if doc_type in TYPES:
         return TYPES[doc_type]
-    raise ServiceError(400, "Unknown document type; use invoice or offer")
+    raise ServiceError(400, "Unknown document type; use invoice, offer or order_confirmation")
 
 
 def _parse_date(value) -> date | None:
@@ -62,8 +65,9 @@ class NumberingService:
     def config(self, doc_type: str) -> NumberConfig:
         coll = coll_for(doc_type)
         st = effective_settings(self.store.settings())
-        key = "invoice" if coll == "invoices" else "offer"
-        return NumberConfig(coll, st[f"{key}_pattern"], st[f"{key}_reset"], bool(st.get("numbering_shared")))
+        key = _SETTING_KEYS[coll]
+        shared = bool(st.get("numbering_shared")) and coll in _SHARED_COLLECTIONS
+        return NumberConfig(coll, st[f"{key}_pattern"], st[f"{key}_reset"], shared)
 
     def _group(self, cfg: NumberConfig) -> str:
         return "shared" if cfg.shared else cfg.coll
@@ -73,7 +77,7 @@ class NumberingService:
 
     # ------------------------------------------------------------------ documents
     def _docs_in_scope(self, cfg: NumberConfig, period: str, reset: str) -> list[dict]:
-        colls = _NUMBER_COLLECTIONS if cfg.shared else (cfg.coll,)
+        colls = _SHARED_COLLECTIONS if cfg.shared else (cfg.coll,)
         out = []
         for c in colls:
             for doc in self.store.list(c):
@@ -387,7 +391,7 @@ class NumberingService:
             before = {"pattern": cfg.pattern, "reset": cfg.reset, "next": before_next}
             if pattern is not None or reset is not None:
                 st = self.store.settings()
-                key = "invoice" if cfg.coll == "invoices" else "offer"
+                key = _SETTING_KEYS[cfg.coll]
                 st[f"{key}_pattern"] = result["pattern"]
                 st[f"{key}_reset"] = result["reset"]
                 self.store.save_settings(effective_settings(st))

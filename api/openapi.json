@@ -4357,7 +4357,8 @@
             "schema": {
               "enum": [
                 "invoice",
-                "offer"
+                "offer",
+                "order_confirmation"
               ],
               "type": "string",
               "default": "invoice",
@@ -4414,7 +4415,8 @@
             "schema": {
               "enum": [
                 "invoice",
-                "offer"
+                "offer",
+                "order_confirmation"
               ],
               "type": "string",
               "default": "invoice",
@@ -4568,7 +4570,8 @@
                 {
                   "enum": [
                     "invoice",
-                    "offer"
+                    "offer",
+                    "order_confirmation"
                   ],
                   "type": "string"
                 },
@@ -16067,7 +16070,8 @@
             "type": "string",
             "enum": [
               "invoice",
-              "offer"
+              "offer",
+              "order_confirmation"
             ],
             "title": "Type"
           },
@@ -16137,7 +16141,8 @@
             "type": "string",
             "enum": [
               "invoice",
-              "offer"
+              "offer",
+              "order_confirmation"
             ],
             "title": "Type"
           },
@@ -17985,6 +17990,16 @@
             "title": "Offer Reset",
             "default": "yearly"
           },
+          "order_confirmation_pattern": {
+            "type": "string",
+            "title": "Order Confirmation Pattern",
+            "default": "AB-{year}-{n:04d}"
+          },
+          "order_confirmation_reset": {
+            "type": "string",
+            "title": "Order Confirmation Reset",
+            "default": "yearly"
+          },
           "numbering_shared": {
             "type": "boolean",
             "title": "Numbering Shared",
@@ -18214,6 +18229,22 @@
             "title": "Offer Reset",
             "default": "yearly"
           },
+          "order_confirmation_pattern": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Order Confirmation Pattern",
+            "default": "AB-{year}-{n:04d}"
+          },
+          "order_confirmation_reset": {
+            "type": "string",
+            "enum": [
+              "never",
+              "yearly",
+              "monthly"
+            ],
+            "title": "Order Confirmation Reset",
+            "default": "yearly"
+          },
           "numbering_shared": {
             "type": "boolean",
             "title": "Numbering Shared",
@@ -18413,6 +18444,16 @@
           "offer_reset": {
             "type": "string",
             "title": "Offer Reset",
+            "default": "yearly"
+          },
+          "order_confirmation_pattern": {
+            "type": "string",
+            "title": "Order Confirmation Pattern",
+            "default": "AB-{year}-{n:04d}"
+          },
+          "order_confirmation_reset": {
+            "type": "string",
+            "title": "Order Confirmation Reset",
             "default": "yearly"
           },
           "numbering_shared": {
