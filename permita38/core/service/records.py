@@ -163,6 +163,8 @@ class RecordService:
         if coll in _DOCUMENT_COLLECTIONS:
             if coll == "invoices" and data.get("po_attachment"):
                 raise ServiceError(422, "Invoices carry the PO number only.")
+            if coll == "order_confirmations":
+                self._check_order_confirmation_links(data, old)
             check_billable_project(self.store, data, old)
             self._check_vat_rates(data.get("vat_rate"), *(ln.get("vat") for ln in data.get("lines") or []))
             data = self.prepare_document(data, old, coll)
@@ -306,6 +308,35 @@ class RecordService:
         if abs(net) > Decimal(str(MAX_MONEY)):
             raise ServiceError(422, "The document total is unrealistically large")
 
+    def _check_order_confirmation_links(self, data: dict, old: dict | None) -> None:
+        """offer_id is fixed once set, an offer has one live order confirmation, a quoted attachment must exist."""
+        if old is not None:
+            if (data.get("offer_id") or None) != (old.get("offer_id") or None):
+                raise ServiceError(422, "The offer of an order confirmation cannot be changed.")
+        elif data.get("offer_id"):
+            live = [
+                d
+                for d in self.store.find("order_confirmations", offer_id=data["offer_id"])
+                if d.get("status") != "cancelled"
+            ]
+            if live:
+                raise ServiceError(409, f"The order confirmation {live[0].get('number') or 'draft'} already exists.")
+        att = data.get("po_attachment")
+        if att and (old is None or old.get("po_attachment") != att) and self.store.attachment_path(att) is None:
+            raise ServiceError(422, "Unknown attachment")
+
+    def _check_reactivation(self, old: dict) -> None:
+        """cancelled -> sent is refused while another live order confirmation exists or the offer's PO differs."""
+        offer_id = old.get("offer_id")
+        if not offer_id:
+            return
+        for d in self.store.find("order_confirmations", offer_id=offer_id):
+            if d["id"] != old["id"] and d.get("status") != "cancelled":
+                raise ServiceError(409, f"The order confirmation {d.get('number') or 'draft'} already exists.")
+        offer = self.store.get("offers", offer_id)
+        if offer and (offer.get("po_number"), offer.get("po_date")) != (old.get("po_number"), old.get("po_date")):
+            raise ServiceError(409, "The offer's PO differs from the one this order confirmation quotes.")
+
     def _check_invoice_transition(self, old: dict, doc: dict, coll: str = "invoices") -> None:
         """Status and date rules of an existing invoice (draft -> final -> sent/paid/cancelled; back only via reopen).
 
@@ -332,6 +363,8 @@ class RecordService:
             if oc:
                 raise ServiceError(409, "A sent or cancelled order confirmation cannot go back to not sent.")
             raise ServiceError(409, 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).')
+        if oc and old_status == "cancelled" and new_status == "sent":
+            self._check_reactivation(old)
         if new_status == "draft" and old_status != "draft":
             raise ServiceError(409, f"A numbered {word} cannot go back to draft.")
         old_day, new_day = _parse_date(old.get("date")), _parse_date(doc.get("date"))
@@ -365,10 +398,18 @@ class RecordService:
             for k in _IMPORT_FIELDS:
                 if k in old:
                     doc[k] = old[k]
+            if coll == "offers":  # the PO is owned by POST /offers/{id}/order
+                for k in ("po_number", "po_date", "po_attachment"):
+                    doc.pop(k, None)
+                    if k in old:
+                        doc[k] = old[k]
             doc["date"] = doc.get("date") or old.get("date") or _today()  # a document never loses its date
         else:
             doc["status"] = "draft"
             doc.pop("number", None)
+            if coll == "offers":  # the PO is owned by POST /offers/{id}/order, also on create
+                for k in ("po_number", "po_date", "po_attachment"):
+                    doc.pop(k, None)
             doc["date"] = doc.get("date") or _today()
         if not doc.get("template_id"):
             doc["template_id"] = st["default_template"]
