@@ -636,12 +636,11 @@ class Journey:
     def a_mark_paid(self):
         doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "sent"])
         self._open_doc(doc)
-        # The user enters the "Paid on" date first: choosing "Paid" in the status menu alone leaves the date empty
-        # (see test_regressions.py::test_mark_paid_sets_paid_date).
-        self.page.fill("#d_paid", self.today.isoformat())
-        self.mark_old()
-        self.page.select_option("select[data-change=docStatus]", "paid")
-        self.wait_render()
+        # "Mark as paid" asks for the "Paid on" date (default today) and saves status and date together
+        self.page.click("[data-a=docMarkPaid]")
+        self.page.wait_for_selector("#f_paid_date")
+        self.page.fill("#f_paid_date", self.today.isoformat())
+        self.submit_modal()
         doc.status = "paid"
         self.say(f"mark {doc.number} paid")
         assert "paid" in norm(self.page.inner_text("main h1"))
