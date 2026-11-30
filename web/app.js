@@ -669,7 +669,7 @@ const contractHours = c => c.hours_per_week ? c.hours_per_week + ' h/week' : (c.
 /* GET contracts/closing: {contract id: {ready, ...}} for confirmed contracts; empty without the right or on a failure */
 async function loadClosing() {
   S.closing = {};
-  if (!can('contracts')) return;
+  if (!can('contracts') || !can('invoices')) return;   // the route needs both read rights
   try { S.closing = await api('GET', 'contracts/closing') || {}; } catch (e) { S.closing = {}; }
 }
 const contractPill = c => c.status === 'done' ? '<span class="pill good">Fulfilled</span>'

@@ -271,6 +271,7 @@ PAGES.doc = async (coll, id) => {
   const d = DOC, isFinal = d.status === 'final', locked = d.number && d.status !== 'draft' && !isFinal, isNew = !d.id;
   const canReopen = isInv && isBoss() && ['sent', 'cancelled'].includes(d.status);
   let nextNoHTML = '';
+  if (isOffer && d.id && d.number) await loadClosing();
   if (d.status === 'draft' && !d.number && can('settings', 'write') && scopeOf('settings') === 'all') {
     try { const pv = await api('GET', 'numbering/preview?type=' + (isInv ? 'invoice' : isOc ? 'order_confirmation' : 'offer')); if (pv?.next?.[0]) nextNoHTML = ` The next number is currently <b>${esc(pv.next[0])}</b> (<a href="#/numbering">change numbering</a>).`; } catch (e) { /* keep the plain banner */ }
   }
@@ -281,7 +282,8 @@ PAGES.doc = async (coll, id) => {
   const contract = isOffer && d.id ? (S.d.contracts || []).find(c => c.offer_id === d.id) : null;
   const canPo = isOffer && d.id && d.number && ['sent', 'accepted'].includes(d.status);
   const liveOc = isOffer && d.id ? (S.d.order_confirmations || []).find(o => o.offer_id === d.id && o.status !== 'cancelled') : null;
-  const canAccept = isOffer && d.id && d.number && !contract && (can('contracts') || d.status !== 'accepted');
+  const hasProject = isOffer && d.id && (S.d.projects || []).some(p => p.offer_id === d.id);
+  const canAccept = isOffer && d.id && d.number && !contract && !hasProject && (can('contracts') || d.status !== 'accepted');
   const heading = isInv ? 'Invoice' : isOc ? 'Order confirmation' : 'Offer';
   return `<div class="head"><div><a href="#/sales/${coll}" class="small">← ${isInv ? 'Invoices' : isOc ? 'Order confirmations' : 'Offers'}</a><h1>${heading} ${esc(d.number || '')} ${d.id ? statusPill(coll, d) : '<span class="pill warn">draft – not saved yet</span>'}</h1></div>
     <div class="row tight" style="flex:none">${d.id ? `<button data-a="docPdf">Preview PDF</button>` : ''}<button class="${d.number ? '' : 'primary'}" data-a="docSave">${d.status === 'draft' ? 'Save draft' : 'Save'}</button>
@@ -290,7 +292,7 @@ PAGES.doc = async (coll, id) => {
     ${canPo ? `<button data-a="docRecordPo">${d.po_number ? 'Change order (PO)…' : 'Record order (PO)…'}</button>` : ''}${isOffer && d.po_number && !liveOc ? `<button data-a="docToOc">→ Order confirmation</button>` : ''}
     ${canAccept ? `<button data-a="docAccept">Create contract &amp; project</button>` : ''}${d.id && isOffer ? `<button data-a="docToInvoice">→ Invoice</button>` : ''}</div></div>
   ${isOffer && d.id && d.number ? progressStrip(d, contract) : ''}
-  ${d.po_number ? `<div class="small" data-po-line>Customer order <b>${esc(d.po_number)}</b>${d.po_date ? ' of ' + esc(fmtDate(d.po_date)) : ''}${d.po_attachment ? ` · <a href="${api.url('attachments/' + encodeURIComponent(d.po_attachment))}" target="_blank" rel="noopener">View the order file</a>` : ''}</div>` : ''}
+  ${d.po_number ? `<div class="small" data-po-line>Customer order <b>${esc(d.po_number)}</b>${d.po_date ? ' of ' + esc(fmtDate(d.po_date)) : ''}${d.po_attachment && can('attachments') ? ` · <a href="${api.url('attachments/' + encodeURIComponent(d.po_attachment))}" target="_blank" rel="noopener">View the order file</a>` : ''}</div>` : ''}
   ${d.status === 'draft' && !d.number ? `<div class="banner info">This is a <b>draft</b>: it has no number yet, is not counted in revenue or planning, and the PDF is marked as a draft. It gets its ${kindName} number when you press <b>Finalize &amp; number</b>.${nextNoHTML}</div>` : ''}
   ${(isInv || isOc) && isFinal ? `<div class="banner info">Finalized as ${esc(d.number)}, not sent yet. You can still change it. Press Mark as sent once you have sent it.</div>` : ''}
   ${isInv && isFinal && finalPastPeriod(d) ? `<div class="banner ${finalPastYear(d) ? 'bad' : 'warn'}">${esc(finalPastText(1, finalPastYear(d) ? 1 : 0))}</div>` : ''}
@@ -430,15 +432,17 @@ A.docToInvoice = async () => { await persistDoc(); const r = await api('POST', `
 /* progress strip of a numbered offer: Offer, PO, Order confirmation, Contract, Invoices, Paid, Fulfilled */
 function progressStrip(d, contract) {
   const ocs = (S.d.order_confirmations || []).filter(o => o.offer_id === d.id && o.status === 'sent');
-  const invs = (S.d.invoices || []).filter(i => i.status !== 'draft' && i.status !== 'cancelled' && (i.offer_id === d.id || (contract?.project_id && i.project_id === contract.project_id)));
-  const href = id => '#/doc/invoices/' + id, projHref = contract?.project_id ? '#/project/' + contract.project_id : '';
+  const cl = contract ? S.closing?.[contract.id] : null;   // GET contracts/closing: the same attribution as "Ready to close"
+  const fulfilled = contract?.status === 'done';   // closing lists confirmed contracts only; a fulfilled one was invoiced and paid
+  const invoiced = fulfilled || (!!cl && Number(cl.invoiced) > 0), allPaid = fulfilled || (invoiced && cl.all_paid === true);
+  const projHref = contract?.project_id ? '#/project/' + contract.project_id : '';
   const steps = [
     ['offer', 'Offer', true, ''],
-    ['po', 'PO', !!d.po_number, d.po_attachment ? api.url('attachments/' + encodeURIComponent(d.po_attachment)) : ''],
+    ['po', 'PO', !!d.po_number, d.po_attachment && can('attachments') ? api.url('attachments/' + encodeURIComponent(d.po_attachment)) : ''],
     ['oc', 'Order confirmation', ocs.length > 0, ocs.length ? '#/doc/order_confirmations/' + ocs[0].id : ''],
     ['contract', 'Contract', !!contract, projHref],
-    ['invoices', 'Invoices', invs.length > 0, invs.length ? href(invs[0].id) : ''],
-    ['paid', 'Paid', invs.length > 0 && invs.every(i => i.status === 'paid'), invs.length ? '#/sales/invoices' : ''],
+    ['invoices', 'Invoices', invoiced, invoiced ? '#/sales/invoices' : ''],
+    ['paid', 'Paid', allPaid, allPaid ? '#/sales/invoices' : ''],
     ['fulfilled', 'Fulfilled', contract?.status === 'done', projHref]];
   const cur = steps.findIndex(x => !x[2]);
   return `<div class="progress-strip" data-progress>${steps.map(([k, l, done, link], i) => {
@@ -446,14 +450,14 @@ function progressStrip(d, contract) {
     return `<span class="${cls}" data-step="${k}" ${done ? 'data-done="1"' : ''}>${done && link ? `<a href="${esc(link)}"${k === 'po' ? ' target="_blank" rel="noopener"' : ''}>${txt}</a>` : txt}</span>`;
   }).join('<span class="arrow" aria-hidden="true">→</span>')}</div>`;
 }
-const PO_ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp,.gif';
+const PO_ACCEPT = 'application/pdf,image/png,image/jpeg';
 A.docRecordPo = async () => {
   await persistDoc();
-  const o = DOC, st = { att: o.po_attachment || null, gen: 0, typed: new Set() };
+  const o = DOC, canFile = can('attachments', 'write'), st = { att: o.po_attachment || null, gen: 0, typed: new Set() };
   openForm({
     title: 'Record the customer’s order (PO)', saveLabel: 'Record order', vals: { po_number: o.po_number || '', po_date: o.po_date || todayISO() },
     fields: [{ k: 'po_number', l: 'PO number' }, { k: 'po_date', l: 'PO date', t: 'date' }],
-    extra: `<div class="field"><label for="po_file">Order file (PDF / photo, optional)</label><input type="file" id="po_file" accept="${PO_ACCEPT}">${o.po_attachment ? `<div class="small"><a href="${api.url('attachments/' + encodeURIComponent(o.po_attachment))}" target="_blank" rel="noopener">Current file</a></div>` : ''}</div><div id="po_notes" class="small" aria-live="polite"></div>`,
+    extra: `${canFile ? `<div class="field"><label for="po_file">Order file (PDF / photo, optional)</label><input type="file" id="po_file" accept="${PO_ACCEPT}">` : ''}${canFile && o.po_attachment ? `<div class="small"><a href="${api.url('attachments/' + encodeURIComponent(o.po_attachment))}" target="_blank" rel="noopener">Current file</a></div>` : ''}${canFile ? '</div>' : ''}<div id="po_notes" class="small" aria-live="polite"></div>`,
     note: '<p class="muted small">Choose the file first: the number and date are read from it and filled in for you to check.</p>',
     save: async v => {
       if (!v.po_number || !v.po_date) throw new Error('PO number and date are required');
@@ -463,7 +467,7 @@ A.docRecordPo = async () => {
     }
   });
   ['po_number', 'po_date'].forEach(k => $('#f_' + k)?.addEventListener('input', () => { st.typed.add(k); $('#po_hint_' + k)?.remove(); }));
-  $('#po_file').addEventListener('change', guard(async ev => {
+  $('#po_file')?.addEventListener('change', guard(async ev => {
     const f = ev.target.files[0]; if (!f) return;
     const gen = ++st.gen, box = $('#po_notes'); box.textContent = 'Reading the file…';
     const up = await api.upload(f); if (gen !== st.gen) return;

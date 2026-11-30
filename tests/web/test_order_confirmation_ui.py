@@ -159,3 +159,105 @@ def test_order_confirmation_full_path(browser, srv, tmp_path):
     pg.wait_for_selector('[data-numcard="order_confirmation"]')
     assert errors == []
     ctx.close()
+
+
+def _sent_offer(srv, pg, h):
+    """A customer, an offer, finalized and sent in the UI; returns (offer id, customer id)."""
+    c = httpx.post(srv.base + "/api/customers", headers=h, json={"name": "Acme Demo GmbH"}).json()
+    r = httpx.post(
+        srv.base + "/api/offers",
+        headers=h,
+        json={
+            "customer_id": c["id"],
+            "date": date.today().isoformat(),
+            "title": "Demo build",
+            "lines": [{"description": "Work", "qty": 40, "unit": "h", "price": 100}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    oid = r.json()["id"]
+    pg.goto(srv.base + f"/#/doc/offers/{oid}")
+    pg.click('button[data-a="docFinalize"]')
+    pg.wait_for_selector("[data-progress]")
+    pg.select_option('[data-change="docStatus"]', "sent")
+    _wait_toast(pg, "Status: sent")
+    return oid, c["id"]
+
+
+def _page(browser, srv):
+    ctx = browser.new_context(viewport={"width": 1280, "height": 1000})
+    ctx.add_init_script(f"localStorage.setItem('permita38.token', '{srv.token}')")
+    pg = ctx.new_page()
+    pg.on("dialog", lambda d: d.accept())
+    return ctx, pg
+
+
+def test_po_prefill_keeps_typed_values_and_warns(browser, srv, tmp_path):
+    h = {"Authorization": "Bearer " + srv.token}
+    po_file = tmp_path / "po.pdf"
+    _po_pdf(po_file)
+    ctx, pg = _page(browser, srv)
+    errors: list[str] = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    oid, _ = _sent_offer(srv, pg, h)
+    # the server read is mocked: both values detected, total and customer do not match
+    read = {
+        "po_number": "PO-9999",
+        "po_date": "2026-11-03",
+        "total_matches": False,
+        "customer_matches": False,
+        "notes": ["The order total is 1.00."],
+    }
+    pg.route("**/api/offers/*/order/read", lambda route: route.fulfill(json=read))
+    pg.click('button[data-a="docRecordPo"]')
+    pg.wait_for_selector("#po_file")
+    assert pg.get_attribute("#po_file", "accept") == "application/pdf,image/png,image/jpeg"
+    pg.fill("#f_po_number", "MINE-1")  # typed by the user: the read must not replace it
+    pg.set_input_files("#po_file", str(po_file))
+    pg.wait_for_selector('[data-detected="po_date"]')
+    assert pg.input_value("#f_po_number") == "MINE-1"
+    assert pg.locator('[data-detected="po_number"]').count() == 0
+    assert pg.input_value("#f_po_date") == "2026-11-03"
+    warns = pg.locator("#po_notes [data-warn]").all_inner_texts()
+    assert len(warns) == 2
+    assert any("total" in w.lower() for w in warns) and any("customer" in w.lower() for w in warns)
+    pg.click("#m-save")
+    pg.wait_for_selector("[data-po-line]")
+    assert httpx.get(srv.base + f"/api/offers/{oid}", headers=h).json()["po_number"] == "MINE-1"
+    assert errors == []
+    ctx.close()
+
+
+def test_po_file_hidden_without_attachments_rights_and_no_second_accept(browser, srv):
+    h = {"Authorization": "Bearer " + srv.token}
+    ctx, pg = _page(browser, srv)
+    oid, cid = _sent_offer(srv, pg, h)
+    r = httpx.post(
+        srv.base + f"/api/offers/{oid}/order",
+        headers=h,
+        json={"po_number": "PO-1", "po_date": date.today().isoformat()},
+    )
+    assert r.status_code == 200, r.text
+    # a project with this offer_id exists, but no contract: Create contract & project is not offered
+    p = httpx.post(
+        srv.base + "/api/projects", headers=h, json={"name": "Demo project", "customer_id": cid, "offer_id": oid}
+    )
+    assert p.status_code == 200, p.text
+
+    def no_attachments(route):
+        resp = route.fetch()
+        data = resp.json()
+        data["me"]["permissions"]["attachments"] = {"read": "none", "write": "none"}
+        route.fulfill(response=resp, json=data)
+
+    pg.route("**/api/bootstrap", no_attachments)
+    pg.reload()
+    pg.goto(srv.base + f"/#/doc/offers/{oid}")
+    pg.wait_for_selector("[data-po-line]")
+    assert "PO-1" in pg.locator("[data-po-line]").inner_text()
+    assert pg.locator("[data-po-line] a").count() == 0
+    assert pg.locator('button[data-a="docAccept"]').count() == 0
+    pg.click('button[data-a="docRecordPo"]')
+    pg.wait_for_selector("#f_po_number")
+    assert pg.locator("#po_file").count() == 0
+    ctx.close()
