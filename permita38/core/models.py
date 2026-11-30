@@ -435,7 +435,7 @@ class Timesheet(BaseModel):
 # Strict request models. They accept exactly what is sane; the lenient classes above describe responses
 # (a record stored by an older version or another device must never turn a *response* into an error).
 # ======================================================================================================
-DOC_STATUS = Literal["draft", "sent", "accepted", "rejected", "paid", "cancelled"]
+DOC_STATUS = Literal["draft", "final", "sent", "accepted", "rejected", "paid", "cancelled"]
 
 
 class CustomerIn(v.StrictRecord):
@@ -704,13 +704,20 @@ class PlanIn(v.CheckedBody):
         return self
 
 
+class ReopenIn(v.CheckedBody):
+    """Reason for taking a numbered invoice back to "final" (not sent yet)."""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class DocumentIn(v.StrictRecord):
     """An offer or an invoice."""
 
     number: Annotated[str, StringConstraints(max_length=50)] | None = None
     customer_id: v.OptId = None
     project_id: v.OptProjectId = None
-    status: DOC_STATUS = "draft"
+    status: DOC_STATUS | None = None  # omitted on an update: the old status stays (a new document starts as draft)
     date: v.OptDate = None
     due_date: v.OptDate = None
     valid_until: v.OptDate = None

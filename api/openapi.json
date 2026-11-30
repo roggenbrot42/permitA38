@@ -4033,6 +4033,66 @@
         }
       }
     },
+    "/api/invoices/{rid}/reopen": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "take a sent or cancelled invoice back to final (not sent yet); boss only, logged with a reason",
+        "operationId": "reopen_invoice_api_invoices__rid__reopen_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReopenIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/invoices/{rid}/pdf": {
       "get": {
         "tags": [
@@ -12682,17 +12742,24 @@
             "title": "Project Id"
           },
           "status": {
-            "type": "string",
-            "enum": [
-              "draft",
-              "sent",
-              "accepted",
-              "rejected",
-              "paid",
-              "cancelled"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "final",
+                  "sent",
+                  "accepted",
+                  "rejected",
+                  "paid",
+                  "cancelled"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Status",
-            "default": "draft"
+            "title": "Status"
           },
           "date": {
             "anyOf": [
@@ -16855,6 +16922,23 @@
         "additionalProperties": false,
         "type": "object",
         "title": "RejectIn"
+      },
+      "ReopenIn": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ReopenIn",
+        "description": "Reason for taking a numbered invoice back to \"final\" (not sent yet)."
       },
       "ResetPayload": {
         "properties": {

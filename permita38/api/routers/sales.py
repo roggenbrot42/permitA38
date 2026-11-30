@@ -6,7 +6,7 @@ from pydantic import Field
 
 from permita38.api.deps import Needs, ServicesDep
 from permita38.core import validation as v
-from permita38.core.models import Document
+from permita38.core.models import Document, ReopenIn
 
 router = APIRouter(tags=["sales"])
 routers = [router]
@@ -54,6 +54,18 @@ def invoice_from_time(body: FromTime, _: Annotated[dict, Needs("invoices", "writ
 @router.post("/invoices/{rid}/finalize", response_model=DocumentResult, response_model_exclude_none=True)
 def finalize_invoice(rid: str, _: Annotated[dict, Needs("invoices", "write")], services: ServicesDep):
     return _doc(services, "invoices", services.sales.finalize("invoices", rid), finalize=True)
+
+
+@router.post(
+    "/invoices/{rid}/reopen",
+    response_model=DocumentResult,
+    response_model_exclude_none=True,
+    summary="take a sent or cancelled invoice back to final (not sent yet); boss only, logged with a reason",
+)
+def reopen_invoice(
+    rid: str, body: ReopenIn, _: Annotated[dict, Needs("settings", "write", full=True)], services: ServicesDep
+):
+    return _doc(services, "invoices", services.sales.reopen_invoice(rid, body.reason))
 
 
 @router.get("/invoices/{rid}/pdf", response_class=Response, responses={200: {"content": {"application/pdf": {}}}})
