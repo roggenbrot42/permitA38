@@ -279,6 +279,21 @@ strictest case and therefore the safe default.
   - the alpha.9 transition rules live in `RecordService.prepare_document` and must be ported to 0.5's
     `SalesService.update_invoice`.
 
+## R2. Decisions after the re-review of R1 and G (architect, 2026-11-30)
+
+- **R2.1** `date_change_allowed` (and N's `date_order_violation`) return None when the stored pattern cannot be
+  parsed, not even leniently. They catch the `ServiceError`, so a broken pattern never blocks a date edit; it stays
+  fixable on the Numbering page.
+- **R2.2** R1.5 also refuses a date move that changes the reset period, `period_key(reset, old) != period_key(reset,
+  new)`, for a number of the current pattern, even when the number holds no date part. Example: `RE-{n:04d}` with
+  yearly reset, 2026 → 2027 gives 409. The message names the period.
+- **R2.3** Add tests:
+  - a legacy numbered draft → `paid` and → `cancelled`;
+  - R2.1 (invalid stored pattern: date edit allowed);
+  - R2.2 (pattern without year, yearly reset; `{month}-{n}` yearly; `RE-{year}-{n}` monthly).
+  - The browser period test computes "last month" relative to the date the browser reports, not the test machine's
+    `date.today()`.
+
 ## N. Invoice numbers and dates rise together (maintainer rule, 2026-11-30)
 
 > Invoice numbers are strictly monotonic and in sequence not only numerically but also temporally: number 2 must
