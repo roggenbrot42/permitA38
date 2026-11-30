@@ -5,7 +5,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+**Upgrade note:** once an alpha.9 data folder holds finalized ("not sent") invoices, alpha.8 counts them as revenue
+and cannot save them; the order confirmation work adds a database migration, after which alpha.8 cannot open the
+data folder at all. Back up before upgrading and do not go back to alpha.8.
+
 ### Added
+- **Warnings for unsent invoices**: an invoice that is still *not sent* after its VAT month ended (or after the year
+  end) is flagged on the invoice list, the Money page and in the editor, and by `permita38 check-db`. Send or cancel
+  it before the VAT return or the year-end closing.
 - **Invoice a project** (#218): the Projects overview and the project page have an *Invoice* button for a customer
   project with unbilled time; it creates a draft invoice from that project's unbilled, billable time.
 
