@@ -279,6 +279,63 @@ strictest case and therefore the safe default.
   - the alpha.9 transition rules live in `RecordService.prepare_document` and must be ported to 0.5's
     `SalesService.update_invoice`.
 
+## N. Invoice numbers and dates rise together (maintainer rule, 2026-11-30)
+
+> Invoice numbers are strictly monotonic and in sequence not only numerically but also temporally: number 2 must
+> come after 1 in time. Invoice 1 may never be issued after 2. It may be *sent* after 2, but its official issue date
+> (the invoice `date`) must be earlier or the same.
+
+**Rule.** Within one number sequence of invoices, a higher sequence number never carries an earlier `date`. For every
+numbered invoice X:
+
+`date(predecessor) <= date(X) <= date(successor)`
+
+- The **predecessor** is the invoice with the largest sequence number below X's; the **successor** has the smallest
+  one above.
+- Cancelled invoices are part of the sequence; they keep number and date. Equal dates are allowed.
+- **The sequence** is the invoices (only `invoices`, also with `numbering_shared`) whose number the current invoice
+  pattern produces and is date-consistent for (`Pattern.match` + `date_consistent`), in the same reset period
+  (`period_key(reset, date)`). Numbers of another format (legacy, imported originals) are ignored.
+- Sending date is irrelevant: `final` → `sent` may happen in any order.
+
+**Where it is enforced** (409, code `numbering.date_order`, message
+`<number> must not be dated before <predecessor number> (<date>) or after <successor number> (<date>).`, naming only
+the side that is violated):
+
+1. **Finalize of an invoice.** It runs in the finalize transaction after the number is allocated. On violation the
+   whole finalize rolls back, so the number is given back and the sequence stays gapless.
+   - The usual case is a draft dated earlier than the last issued invoice. The message then says
+     `The invoice date <d> is before <predecessor> (<date>); date it <date> or later.`
+2. **PUT of a numbered invoice that changes `date`.** It runs in addition to R1.5.
+3. **`PUT /api/numbering` going backwards** (next number below the highest in the period). There is no refusal, but
+   an extra warning `date_order`: `Numbers below <highest> can only be used for invoices dated on or before
+   <date of the lowest used number above the new next number>.` It joins the existing confirm flow.
+4. **`permita38 check-db`** (integrity) reports existing violations as a **warning** `numbering.date_order`, one
+   finding per inverted neighbour pair. Old or imported data is never refused, only reported.
+
+The rule is implemented once, as `NumberingService.date_order_violation(coll, number, day, exclude_id=None) -> str |
+None` (the message, or None). It is used by sales (finalize), records (PUT) and integrity. Only `coll == "invoices"`
+is checked. Offers and order confirmations are not bound by it.
+
+**Web** (`web/app2.js`): when *Finalize & number* gets this 409, a confirm offers
+`The invoice date is before the last issued invoice (<number>, <date>). Set the date to <that date or today, whichever
+is later> and finalize?`. Yes → PUT the new date, then finalize again. No → nothing changes. Other 409s keep the
+error toast.
+
+**Tests:**
+- Backend `tests/backend/test_invoice_date_order.py`, all with fake data and a fixed pattern `RE-{year}-{n:04d}`
+  (yearly):
+  - finalize a draft dated before the last invoice → 409, the counter is unchanged (the next finalize with a good
+    date gets the same number);
+  - equal date → OK;
+  - PUT moving 0002 before 0001 or after 0003 → 409; moving within the bounds → OK;
+  - a cancelled invoice counts as a neighbour;
+  - a number of another format is ignored;
+  - `reset: never` spans years;
+  - a backwards numbering change produces the `date_order` warning;
+  - integrity reports an inverted pair as a warning.
+- Browser: finalize of a back-dated draft shows the confirm, and Yes finalizes with the corrected date.
+
 ## E. Work packages
 
 | WP | Agent | Files | Content |
