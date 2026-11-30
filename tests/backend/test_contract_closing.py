@@ -146,9 +146,11 @@ def test_service_to_decides_before_the_invoice_date(store, boss_client):
 def test_offer_id_attribution_beats_project_and_date(store, boss_client):
     contract(store, offer_id="offeraaaa01")
     invoice(store, "inv0000001", 1000, "paid", day="2027-06-01", project=None, offer_id="offeraaaa01")
-    invoice(store, "inv0000002", 500, "paid", offer_id="offeraaaa99")  # unknown offer: falls back to project and date
+    invoice(
+        store, "inv0000002", 500, "paid", offer_id="offeraaaa99"
+    )  # names an offer without contract (R2.2): no count
     got = closing(boss_client)["contr00001"]
-    assert got["invoiced"] == "1500.00" and got["all_paid"] is True
+    assert got["invoiced"] == "1000.00" and got["all_paid"] is True
 
 
 def test_offer_id_invoice_does_not_count_for_other_contracts(store, boss_client):
@@ -176,3 +178,11 @@ def test_closing_without_invoices_read_is_403(app, store, boss_client, monkeypat
     assert acc.get("/api/contracts/closing").status_code == 200
     monkeypatch.setitem(rights.MATRIX["accountant"], "invoices", (rights.Scope.NONE, rights.Scope.NONE))
     assert acc.get("/api/contracts/closing").status_code == 403
+
+
+def test_invoice_naming_another_offer_on_the_same_project_does_not_count(store, boss_client):
+    contract(store, offer_id="offeraaaa01")
+    invoice(store, "inv0000001", 1000, "paid", offer_id="offeraaaa02")  # same project and period, other offer
+    invoice(store, "inv0000002", 400, "paid")  # no offer: project and date
+    got = closing(boss_client)["contr00001"]
+    assert got["invoiced"] == "400.00" and got["ready"] is False

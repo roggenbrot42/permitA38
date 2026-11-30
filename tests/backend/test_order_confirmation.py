@@ -496,3 +496,89 @@ def test_offer_create_drops_client_po_fields(boss_client, cust):
     assert r.status_code in (200, 201), r.text
     got = boss_client.get(f"/api/offers/{r.json()['id']}").json()
     assert got.get("po_number") is None and got.get("po_date") is None
+
+
+# -- R2 fixes ---------------------------------------------------------------------------------------------------
+
+
+def test_main_path_reaches_ready_in_the_closing_route(boss_client, sent_offer):
+    off = sent_offer()  # 10 h x 100 = 1000 net, plan 2026-03-02 .. 2026-03-27
+    cid = boss_client.post(f"/api/offers/{off['id']}/accept").json()["contract"]["id"]
+    iid = boss_client.post(f"/api/offers/{off['id']}/to-invoice").json()["id"]
+    assert boss_client.post(f"/api/invoices/{iid}/finalize").status_code == 200
+    for status in ("sent", "paid"):
+        body = {**boss_client.get(f"/api/invoices/{iid}").json(), "status": status}
+        assert boss_client.put(f"/api/invoices/{iid}", json=body).status_code == 200
+    got = boss_client.get("/api/contracts/closing").json()[cid]
+    assert (got["value"], got["invoiced"], got["open"]) == ("1000.00", "1000.00", "0.00")
+    assert got["all_paid"] is True and got["ready"] is True
+
+
+def test_confirmation_made_before_accept_gets_the_project(boss_client, sent_offer):
+    off = sent_offer()
+    assert po(boss_client, off["id"]).status_code == 200
+    oc = boss_client.post(f"/api/offers/{off['id']}/to-order-confirmation").json()
+    assert oc.get("project_id") is None
+    pid = boss_client.post(f"/api/offers/{off['id']}/accept").json()["project"]["id"]
+    assert boss_client.get(f"/api/order_confirmations/{oc['id']}").json()["project_id"] == pid
+
+
+def test_invoice_of_a_planless_second_offer_does_not_count_for_the_first_contract(boss_client, sent_offer, cust):
+    a = sent_offer()
+    acc = boss_client.post(f"/api/offers/{a['id']}/accept").json()
+    cid, pid = acc["contract"]["id"], acc["project"]["id"]
+    b = sent_offer(plan=None, project_id=pid)
+    assert boss_client.post(f"/api/offers/{b['id']}/accept").status_code == 200  # planless: project only
+    iid = boss_client.post(f"/api/offers/{b['id']}/to-invoice").json()["id"]
+    assert boss_client.get(f"/api/invoices/{iid}").json()["project_id"] == pid
+    assert boss_client.post(f"/api/invoices/{iid}/finalize").status_code == 200
+    got = boss_client.get("/api/contracts/closing").json()[cid]
+    assert got["invoiced"] == "0.00" and got["ready"] is False
+
+
+def test_confirmation_put_cannot_change_the_po(boss_client, make_oc):
+    _, oc = make_oc(finalize=False)
+    att = upload(boss_client)
+    forged = {**oc, "po_number": "FORGED", "po_date": "2020-01-01", "po_attachment": att}
+    assert boss_client.put(f"/api/order_confirmations/{oc['id']}", json=forged).status_code == 200
+    got = boss_client.get(f"/api/order_confirmations/{oc['id']}").json()
+    assert (got["po_number"], got["po_date"], got.get("po_attachment")) == ("PO-4711", "2026-03-01", None)
+    dropped = {k: v for k, v in oc.items() if not k.startswith("po_")}
+    assert boss_client.put(f"/api/order_confirmations/{oc['id']}", json=dropped).status_code == 200
+    assert boss_client.get(f"/api/order_confirmations/{oc['id']}").json()["po_number"] == "PO-4711"
+
+
+def test_generic_post_takes_the_po_from_the_offer(boss_client, sent_offer):
+    off = sent_offer()
+    assert po(boss_client, off["id"]).status_code == 200
+    body = {"customer_id": off["customer_id"], "lines": off["lines"], "offer_id": off["id"], "po_number": "FORGED"}
+    r = boss_client.post("/api/order_confirmations", json=body)
+    assert r.status_code == 200, r.text
+    got = boss_client.get(f"/api/order_confirmations/{r.json()['id']}").json()
+    assert (got["po_number"], got["po_date"]) == ("PO-4711", "2026-03-01")
+
+
+def test_time_invoice_po_counts_offers_linked_through_project_id(boss_client, sent_offer):
+    a = sent_offer()
+    po(boss_client, a["id"], po_number="PO-A")
+    proj = boss_client.post(f"/api/offers/{a['id']}/accept").json()["project"]
+    boss_client.post("/api/entries", json={"project_id": proj["id"], "date": "2026-03-03", "minutes": 60})
+    b = sent_offer(plan=None, project_id=proj["id"])  # linked only through offer.project_id
+    po(boss_client, b["id"], po_number="PO-B")
+    assert boss_client.post(f"/api/offers/{b['id']}/accept").status_code == 200
+    inv = boss_client.post("/api/invoices/from-time", json={"project_id": proj["id"]})
+    assert inv.status_code == 200, inv.text
+    assert "po_number" not in inv.json()
+
+
+def test_stored_duplicate_pattern_is_a_warning_on_every_check(app, boss_client):
+    store = app.state.services.store
+    store.save_settings({**store.settings(), "offer_pattern": "RE-{year}-{n:04d}"})  # same as the invoice pattern
+    for _ in range(2):
+        r = boss_client.post("/api/numbering/check", json={"type": "offer"})
+        assert r.status_code == 200, r.text
+        assert "pattern_clash" in [w["code"] for w in r.json()["warnings"]]
+    other = boss_client.post("/api/numbering/check", json={"type": "offer", "pattern": "ANG-{year}-{n:04d}"})
+    assert other.status_code == 200 and "pattern_clash" not in [w["code"] for w in other.json()["warnings"]]
+    clash = boss_client.post("/api/numbering/check", json={"type": "offer", "pattern": "AB-{year}-{n:04d}"})
+    assert clash.status_code == 400

@@ -343,7 +343,7 @@ class NumberingService:
             raise ServiceError(400, str(e)) from None
         if next_number is not None and not 1 <= next_number <= MAX_NUMBER:
             raise ServiceError(400, "The next number must be between 1 and 1000000000")
-        if pattern is not None and self._same_pattern_elsewhere(cfg, new_pattern_text):
+        if new_pattern_text != cfg.pattern and self._same_pattern_elsewhere(cfg, new_pattern_text):
             raise ServiceError(400, "Invoices, offers and order confirmations need different patterns.")
         day = self.clock()
         new_cfg = NumberConfig(cfg.coll, new_pattern_text, new_reset, cfg.shared)
@@ -358,6 +358,10 @@ class NumberingService:
             warnings.append({"code": "sorting", "message": msg})
         if new_pattern_text != cfg.pattern and self._docs_in_scope(cfg, period_key(cfg.reset, day), cfg.reset):
             warnings.append({"code": "pattern_change", "message": "Existing numbers keep their old format."})
+        if new_pattern_text == cfg.pattern and self._same_pattern_elsewhere(cfg, cfg.pattern):
+            warnings.append(  # a stored clash (older data) is reported, never refused (R2.6)
+                {"code": "pattern_clash", "message": "Another document type uses the same pattern."}
+            )
         if new_reset != cfg.reset:
             warnings.append({"code": "reset_change", "message": "The sequence restarts on a different schedule."})
         if highest and target <= highest:

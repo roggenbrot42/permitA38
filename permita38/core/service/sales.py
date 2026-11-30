@@ -145,6 +145,9 @@ class SalesService:
             )
         o["project_id"] = proj["id"]  # the offer, its order confirmation and its invoices live on this project
         o = self.store.save("offers", o)
+        oc = self._live_order_confirmation(rid)  # an order confirmation made before the accept joins the project
+        if oc and not oc.get("project_id"):
+            self.store.save("order_confirmations", {**oc, "project_id": proj["id"]})
         out = {"offer": o, "project": proj, "contract": None}
         if plan and plan.get("start") and plan.get("end"):
             c = dict(
@@ -258,6 +261,7 @@ class SalesService:
             return None
         ids = {proj["offer_id"]} if proj.get("offer_id") else set()
         ids |= {c["offer_id"] for c in self.store.find("contracts", project_id=proj["id"]) if c.get("offer_id")}
+        ids |= {o["id"] for o in self.store.find("offers", project_id=proj["id"])}
         offers = [self.store.get("offers", i) for i in sorted(ids)]
         found = [o for o in offers if o and o.get("status") == "accepted" and o.get("po_number")]
         return found[0] if len(found) == 1 else None
