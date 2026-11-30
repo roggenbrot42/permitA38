@@ -3,8 +3,8 @@
 (() => {
   const TOKENS = ['{year}', '{yy}', '{month}', '{n:04d}'];
   const RESETS = [['yearly', 'Every year (restarts on 1 January)'], ['monthly', 'Every month'], ['never', 'Never (one continuous sequence)']];
-  const LABEL = { invoice: 'Invoices', offer: 'Offers' };
-  const TYPES = ['invoice', 'offer'];
+  const LABEL = { invoice: 'Invoices', offer: 'Offers', order_confirmation: 'Order confirmations' };
+  const TYPES = ['invoice', 'offer', 'order_confirmation'];
   const WARN_ORDER = ['backwards', 'gap', 'duplicate', 'pattern_change', 'reset_change', 'sorting'];
 
   const val = id => (document.getElementById(id) || {}).value || '';
@@ -119,7 +119,7 @@
     const rows = [...log].reverse().map(r => {
       const b = r.before || {}, a = r.after || {};
       return `<tr><td class="small">${esc(r.created ? new Date(r.created * 1000).toLocaleDateString('de-DE') : '')}</td>
-        <td>${esc(LABEL[r.doc_type === 'offers' ? 'offer' : 'invoice'])}</td>
+        <td>${esc(LABEL[r.doc_type === 'offers' ? 'offer' : r.doc_type === 'order_confirmations' ? 'order_confirmation' : 'invoice'])}</td>
         <td class="small">${esc(b.pattern)} → <b>${esc(a.pattern)}</b>, next ${esc(b.next)} → <b>${esc(a.next)}</b>${a.reset !== b.reset ? `, restarts ${esc(a.reset)}` : ''}</td>
         <td class="small">${(r.warnings || []).map(esc).join(', ')}</td><td class="small">${esc(r.reason || '')}</td></tr>`;
     });
@@ -128,19 +128,20 @@
 
   PAGES.numbering = async () => {
     if (!isBoss()) return denyMember();
-    const [inv, off, log] = await Promise.all([
+    const [inv, off, oc, log] = await Promise.all([
       api('GET', 'numbering/status?type=invoice'),
       api('GET', 'numbering/status?type=offer'),
+      api('GET', 'numbering/status?type=order_confirmation'),
       api('GET', 'numbering/log'),
     ]);
-    const st = { invoice: inv, offer: off };
+    const st = { invoice: inv, offer: off, order_confirmation: oc };
     render.after = () => { TYPES.forEach(t => check(t)); };
     return `<div class="head"><div><h1>Numbering</h1><div class="muted">Document numbers are unique and sequential. Change them here, with a preview.</div></div><a href="#/settings" class="small">← Settings</a></div>
       <div class="grid g2">${TYPES.map(t => card(t, st[t])).join('')}</div>
       <div class="card"><h2>Switching from another tool?</h2>
         <p class="small muted">Enter the last number your old tool used. permitA38 suggests the pattern and the next number.</p>
         <div class="row"><div class="field"><label for="n_wizard_last">Last number used</label><input id="n_wizard_last" placeholder="RE-2026-1042"></div>
-          <div class="field"><label for="n_wizard_type">For</label><select id="n_wizard_type"><option value="invoice">Invoices</option><option value="offer">Offers</option></select></div></div>
+          <div class="field"><label for="n_wizard_type">For</label><select id="n_wizard_type"><option value="invoice">Invoices</option><option value="offer">Offers</option><option value="order_confirmation">Order confirmations</option></select></div></div>
         <div class="actions"><button data-a="numWizard">Suggest</button></div>
         <div id="n_wizard_out" style="margin-top:8px"></div></div>
       <div class="card"><h2>History of changes</h2>${historyTable(log)}</div>`;

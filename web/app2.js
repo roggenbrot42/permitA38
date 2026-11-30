@@ -114,7 +114,8 @@ PAGES.customer = async id => {
 };
 function docTable(rows) {
   if (!rows.length) return '<div class="empty">Nothing here yet.</div>';
-  return `<table><tr><th>No.</th><th>Type</th><th>Customer</th><th>Date</th><th class="num">Total</th><th>Status</th></tr>${rows.sort((a, b) => (b[1].date || '') < (a[1].date || '') ? -1 : 1).map(([coll, d]) => `<tr class="click${coll === 'invoices' && d.status === 'cancelled' ? ' cancelled-row' : ''}" data-href="#/doc/${coll}/${d.id}"><td><b>${d.number ? esc(d.number) : '<span class="muted">No number yet</span>'}</b>${d.imported ? ' <span class="pill">imported</span>' : ''}<div class="small muted">${esc(d.title || '')}</div></td><td>${coll === 'offers' ? 'Offer' : 'Invoice'}</td><td>${esc(nameOf('customers', d.customer_id))}</td><td>${fmtDate(d.date)}</td><td class="num">${eur(docTotal(d))}</td><td>${statusPill(coll, d)}</td></tr>`).join('')}</table>`;
+  const withPo = rows.some(([coll]) => coll === 'order_confirmations'), TYPE = { offers: 'Offer', invoices: 'Invoice', order_confirmations: 'Order confirmation' };
+  return `<table><tr><th>No.</th><th>Type</th><th>Customer</th><th>Date</th>${withPo ? '<th>PO number</th>' : ''}<th class="num">Total</th><th>Status</th></tr>${rows.sort((a, b) => (b[1].date || '') < (a[1].date || '') ? -1 : 1).map(([coll, d]) => `<tr class="click${coll !== 'offers' && d.status === 'cancelled' ? ' cancelled-row' : ''}" data-href="#/doc/${coll}/${d.id}"><td><b>${d.number ? esc(d.number) : '<span class="muted">No number yet</span>'}</b>${d.imported ? ' <span class="pill">imported</span>' : ''}<div class="small muted">${esc(d.title || '')}</div></td><td>${TYPE[coll]}</td><td>${esc(nameOf('customers', d.customer_id))}</td><td>${fmtDate(d.date)}</td>${withPo ? `<td>${esc(d.po_number || '')}</td>` : ''}<td class="num">${eur(docTotal(d))}</td><td>${statusPill(coll, d)}</td></tr>`).join('')}</table>`;
 }
 function statusPill(coll, d) {
   const late = coll === 'invoices' && d.status === 'sent' && d.due_date && d.due_date < todayISO();
@@ -164,6 +165,7 @@ PAGES.project = async id => {
   const p = S.d.projects.find(x => x.id === id); if (!p) return '<div class="card">Not found.</div>';
   const r = (await api('GET', 'project-report'))[id] || {}, tasks = S.d.tasks.filter(t => t.project_id === id);
   const contracts = can('contracts') ? S.d.contracts : [];
+  await loadClosing();
   const mine = contracts.filter(c => c.project_id === id).sort((a, b) => a.start < b.start ? -1 : 1);
   const others = p.customer_id && (p.kind || 'customer') !== 'internal' ? contracts.filter(c => c.customer_id === p.customer_id && !c.project_id).length : 0;
   const writeC = can('contracts', 'write');
@@ -231,15 +233,15 @@ function finalPastBanner() {
 }
 
 PAGES.sales = async (tab = 'invoices') => {
-  await loadAll(['offers', 'invoices', 'customers', 'projects', 'entries']);
+  await loadAll(['offers', 'order_confirmations', 'invoices', 'customers', 'projects', 'entries']);
   await DS.load();   // document scan: the scans that wait for a check (docscan.js)
   const rep = await api('GET', 'project-report'), unbilled = Object.values(rep).reduce((a, r) => a + r.unbilled_revenue, 0);
-  const rows = S.d[tab].map(d => [tab, d]);
+  const rows = (S.d[tab] || []).map(d => [tab, d]);
   const sum = (f) => S.d.invoices.filter(f).reduce((a, i) => a + docTotal(i), 0);
-  return `<div class="head"><div><h1>Offers & Invoices</h1><div class="muted">Offer → accepted → project → invoice.</div></div><div class="row tight" style="flex:none">${DS.uploadButton()}<button data-a="newDoc" data-coll="offers">+ Offer</button><button class="primary" data-a="newDoc" data-coll="invoices">+ Invoice</button></div></div>
+  return `<div class="head"><div><h1>Offers & Invoices</h1><div class="muted">Offer → order → confirmation → contract → invoice.</div></div><div class="row tight" style="flex:none">${DS.uploadButton()}<button data-a="newDoc" data-coll="offers">+ Offer</button><button class="primary" data-a="newDoc" data-coll="invoices">+ Invoice</button></div></div>
   ${DS.pageTop()}${DS.flaggedSection()}<div class="grid g3"><div class="card kpi warn"><div class="l">Unbilled work</div><div class="v">${eur(unbilled)}</div><a data-a="billTime" class="small">Invoice tracked time →</a></div><div class="card kpi"><div class="l">Outstanding</div><div class="v">${eur(sum(i => i.status === 'sent'))}</div></div><div class="card kpi bad"><div class="l">Overdue</div><div class="v">${eur(sum(i => i.status === 'sent' && i.due_date && i.due_date < todayISO()))}</div></div></div>
   ${finalPastBanner()}
-  <div class="tabs"><a href="#/sales/invoices" class="${tab === 'invoices' ? 'on' : ''}">Invoices</a><a href="#/sales/offers" class="${tab === 'offers' ? 'on' : ''}">Offers</a></div><div class="card">${docTable(rows)}</div>`;
+  <div class="tabs"><a href="#/sales/invoices" class="${tab === 'invoices' ? 'on' : ''}">Invoices</a><a href="#/sales/offers" class="${tab === 'offers' ? 'on' : ''}">Offers</a>${can('offers') ? `<a href="#/sales/order_confirmations" class="${tab === 'order_confirmations' ? 'on' : ''}">Order confirmations</a>` : ''}</div><div class="card">${docTable(rows)}</div>`;
 };
 A.newDoc = el => { location.hash = `#/doc/${el.dataset.coll}/new${el.dataset.cust ? '-' + el.dataset.cust : ''}`; };
 A.billTime = el => {
@@ -253,8 +255,8 @@ A.billTime = el => {
 
 let DOC = null;
 PAGES.doc = async (coll, id) => {
-  await loadAll(['customers', 'projects', 'users', 'offers', 'invoices']);
-  const s = S.settings, isInv = coll === 'invoices';
+  await loadAll(['customers', 'projects', 'users', 'offers', 'invoices', 'order_confirmations', 'contracts']);
+  const s = S.settings, isInv = coll === 'invoices', isOc = coll === 'order_confirmations', isOffer = coll === 'offers', kindName = isInv ? 'invoice' : isOc ? 'order confirmation' : 'offer';
   const route = coll + '/' + id;
   if (id.startsWith('new')) {
     if (!DOC || DOC.__route !== route) {   // keep the in-progress draft across re-renders (add/delete line)
@@ -263,32 +265,40 @@ PAGES.doc = async (coll, id) => {
     }
   } else if (!DOC || DOC.id !== id || DOC.coll !== coll) {
     const rec = (S.d[coll] || []).find(x => x.id === id);
-    if (!rec) { DOC = null; return `<div class="card"><h2>Not found</h2><p class="muted">This ${isInv ? 'invoice' : 'offer'} does not exist (any more).</p><a href="#/sales/${isInv ? 'invoices' : 'offers'}">← Back to ${isInv ? 'invoices' : 'offers'}</a></div>`; }
+    if (!rec) { DOC = null; return `<div class="card"><h2>Not found</h2><p class="muted">This ${kindName} does not exist (any more).</p><a href="#/sales/${coll}">← Back to ${kindName}s</a></div>`; }
     DOC = { coll, ...rec, lines: rec.lines || [] };
   }
   const d = DOC, isFinal = d.status === 'final', locked = d.number && d.status !== 'draft' && !isFinal, isNew = !d.id;
   const canReopen = isInv && isBoss() && ['sent', 'cancelled'].includes(d.status);
   let nextNoHTML = '';
   if (d.status === 'draft' && !d.number && can('settings', 'write') && scopeOf('settings') === 'all') {
-    try { const pv = await api('GET', 'numbering/preview?type=' + (isInv ? 'invoice' : 'offer')); if (pv?.next?.[0]) nextNoHTML = ` The next number is currently <b>${esc(pv.next[0])}</b> (<a href="#/numbering">change numbering</a>).`; } catch (e) { /* keep the plain banner */ }
+    try { const pv = await api('GET', 'numbering/preview?type=' + (isInv ? 'invoice' : isOc ? 'order_confirmation' : 'offer')); if (pv?.next?.[0]) nextNoHTML = ` The next number is currently <b>${esc(pv.next[0])}</b> (<a href="#/numbering">change numbering</a>).`; } catch (e) { /* keep the plain banner */ }
   }
   const opt = (arr, cur) => arr.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const klein = s.kleinunternehmer;
-  const statuses = isInv ? (isFinal ? [['paid', 'Paid'], ['cancelled', 'Cancelled']] : [['sent', 'Sent'], ['paid', 'Paid'], ['cancelled', 'Cancelled']]) : [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']];
+  const statuses = isOc ? [['sent', 'Sent'], ['cancelled', 'Cancelled']] : isInv ? (isFinal ? [['paid', 'Paid'], ['cancelled', 'Cancelled']] : [['sent', 'Sent'], ['paid', 'Paid'], ['cancelled', 'Cancelled']]) : [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']];
   const plan = d.plan || {};
-  return `<div class="head"><div><a href="#/sales/${coll}" class="small">← ${isInv ? 'Invoices' : 'Offers'}</a><h1>${isInv ? 'Invoice' : 'Offer'} ${esc(d.number || '')} ${d.id ? statusPill(coll, d) : '<span class="pill warn">draft – not saved yet</span>'}</h1></div>
+  const contract = isOffer && d.id ? (S.d.contracts || []).find(c => c.offer_id === d.id) : null;
+  const canPo = isOffer && d.id && d.number && ['sent', 'accepted'].includes(d.status);
+  const liveOc = isOffer && d.id ? (S.d.order_confirmations || []).find(o => o.offer_id === d.id && o.status !== 'cancelled') : null;
+  const canAccept = isOffer && d.id && d.number && !contract && (can('contracts') || d.status !== 'accepted');
+  const heading = isInv ? 'Invoice' : isOc ? 'Order confirmation' : 'Offer';
+  return `<div class="head"><div><a href="#/sales/${coll}" class="small">← ${isInv ? 'Invoices' : isOc ? 'Order confirmations' : 'Offers'}</a><h1>${heading} ${esc(d.number || '')} ${d.id ? statusPill(coll, d) : '<span class="pill warn">draft – not saved yet</span>'}</h1></div>
     <div class="row tight" style="flex:none">${d.id ? `<button data-a="docPdf">Preview PDF</button>` : ''}<button class="${d.number ? '' : 'primary'}" data-a="docSave">${d.status === 'draft' ? 'Save draft' : 'Save'}</button>
-    ${d.id && isInv && isFinal ? `<button class="primary" data-a="docMarkSent">Mark as sent</button>` : ''}${canReopen ? `<button data-a="docReopen">Back to not sent…</button>` : ''}
+    ${d.id && (isInv || isOc) && isFinal ? `<button class="primary" data-a="docMarkSent">Mark as sent</button>` : ''}${canReopen ? `<button data-a="docReopen">Back to not sent…</button>` : ''}
     ${d.id && !d.number ? `<button class="primary" data-a="docFinalize">Finalize & number</button>` : ''}${d.id && !d.number ? `<button class="danger" data-a="docDelete">Delete draft</button>` : ''}${d.id && d.number ? `<select style="width:auto" data-change="docStatus"><option value="">Set status…</option>${opt(statuses, '')}</select>` : ''}
-    ${d.id && !isInv && d.number && d.status !== 'accepted' ? `<button data-a="docAccept">✓ Accepted → create project</button>` : ''}${d.id && !isInv ? `<button data-a="docToInvoice">→ Invoice</button>` : ''}</div></div>
-  ${d.status === 'draft' && !d.number ? `<div class="banner info">This is a <b>draft</b>: it has no number yet, is not counted in revenue or planning, and the PDF is marked as a draft. It gets its ${isInv ? 'invoice' : 'offer'} number when you press <b>Finalize &amp; number</b>.${nextNoHTML}</div>` : ''}
-  ${isInv && isFinal ? `<div class="banner info">Finalized as ${esc(d.number)}, not sent yet. You can still change it. Press Mark as sent once you have sent it.</div>` : ''}
+    ${canPo ? `<button data-a="docRecordPo">${d.po_number ? 'Change order (PO)…' : 'Record order (PO)…'}</button>` : ''}${isOffer && d.po_number && !liveOc ? `<button data-a="docToOc">→ Order confirmation</button>` : ''}
+    ${canAccept ? `<button data-a="docAccept">Create contract &amp; project</button>` : ''}${d.id && isOffer ? `<button data-a="docToInvoice">→ Invoice</button>` : ''}</div></div>
+  ${isOffer && d.id && d.number ? progressStrip(d, contract) : ''}
+  ${d.po_number ? `<div class="small" data-po-line>Customer order <b>${esc(d.po_number)}</b>${d.po_date ? ' of ' + esc(fmtDate(d.po_date)) : ''}${d.po_attachment ? ` · <a href="${api.url('attachments/' + encodeURIComponent(d.po_attachment))}" target="_blank" rel="noopener">View the order file</a>` : ''}</div>` : ''}
+  ${d.status === 'draft' && !d.number ? `<div class="banner info">This is a <b>draft</b>: it has no number yet, is not counted in revenue or planning, and the PDF is marked as a draft. It gets its ${kindName} number when you press <b>Finalize &amp; number</b>.${nextNoHTML}</div>` : ''}
+  ${(isInv || isOc) && isFinal ? `<div class="banner info">Finalized as ${esc(d.number)}, not sent yet. You can still change it. Press Mark as sent once you have sent it.</div>` : ''}
   ${isInv && isFinal && finalPastPeriod(d) ? `<div class="banner ${finalPastYear(d) ? 'bad' : 'warn'}">${esc(finalPastText(1, finalPastYear(d) ? 1 : 0))}</div>` : ''}
   ${locked ? '<div class="banner">This document has a number and was probably sent. Changing it now changes the PDF – only edit for corrections.</div>' : ''}
   <div class="card"><div class="grid g3"><div class="field"><label>Customer</label><select id="d_cust">${opt([['', '— choose —'], ...S.d.customers.map(c => [c.id, c.name])], d.customer_id)}</select></div>
     <div class="field"><label>Project</label><select id="d_proj">${opt(projectOptions(true, d.customer_id || '', d.project_id, true), d.project_id || '')}</select></div><div class="field"><label>Title / subject</label><input id="d_title" value="${esc(d.title || '')}"></div>
     <div class="field"><label>Date</label><input type="date" id="d_date" value="${esc(d.date || '')}"></div>
-    ${isInv ? `<div class="field"><label>Due date</label><input type="date" id="d_due" value="${esc(d.due_date || '')}"></div><div class="field"><label>Paid on</label><input type="date" id="d_paid" value="${esc(d.paid_date || '')}"></div>` : `<div class="field"><label>Valid until</label><input type="date" id="d_valid" value="${esc(d.valid_until || '')}"></div>`}
+    ${isOc ? '' : isInv ? `<div class="field"><label>Due date</label><input type="date" id="d_due" value="${esc(d.due_date || '')}"></div><div class="field"><label>Paid on</label><input type="date" id="d_paid" value="${esc(d.paid_date || '')}"></div>` : `<div class="field"><label>Valid until</label><input type="date" id="d_valid" value="${esc(d.valid_until || '')}"></div>`}
     <div class="field"><label>Service period from</label><input type="date" id="d_sf" value="${esc(d.service_from || '')}"></div><div class="field"><label>to</label><input type="date" id="d_st" value="${esc(d.service_to || '')}"></div>
     <div class="field"><label>Your reference / PO number</label><input id="d_ref" value="${esc(d.reference || '')}"></div>
     <div class="field"><label>Template</label><select id="d_tpl">${opt(S.templates.map(t => [t.id, t.name]), d.template_id)}</select></div>
@@ -300,7 +310,7 @@ PAGES.doc = async (coll, id) => {
     <div class="right" id="d_totals" style="margin-top:12px"></div></div>
   <div class="card"><div class="grid g2"><div class="field"><label>Intro text (empty = from template)</label><textarea id="d_intro" rows="4">${esc(d.intro || '')}</textarea></div><div class="field"><label>Closing text (empty = from template)</label><textarea id="d_outro" rows="4">${esc(d.outro || '')}</textarea></div></div>
     <div class="field"><label>Internal notes (not printed)</label><textarea id="d_notes" rows="2">${esc(d.notes || '')}</textarea></div></div>
-  ${isInv ? '' : `<div class="card"><h2>Planning (optional)</h2><div class="muted small" style="margin-bottom:8px">When should this work happen? Enter hours per week or total hours, not both; without hours, the offer's hour lines are booked on acceptance. While the offer is open, it shows up in the planning Overview as possible work; once accepted it becomes a contract.</div><div class="row"><div><label>Start</label><input type="date" id="p_s" value="${esc(plan.start || '')}"></div><div><label>End</label><input type="date" id="p_e" value="${esc(plan.end || '')}"></div><div><label>Hours per week</label><input type="number" min="0" step="any" id="p_hpw" value="${esc(plan.hours_per_week ?? '')}"></div><div><label>or total hours</label><input type="number" min="0" step="any" id="p_tot" value="${esc(plan.total_hours ?? '')}"></div></div></div>`}`;
+  ${isInv || isOc ? '' : `<div class="card"><h2>Planning (optional)</h2><div class="muted small" style="margin-bottom:8px">When should this work happen? Enter hours per week or total hours, not both; without hours, the offer's hour lines are booked on acceptance. While the offer is open, it shows up in the planning Overview as possible work; once accepted it becomes a contract.</div><div class="row"><div><label>Start</label><input type="date" id="p_s" value="${esc(plan.start || '')}"></div><div><label>End</label><input type="date" id="p_e" value="${esc(plan.end || '')}"></div><div><label>Hours per week</label><input type="number" min="0" step="any" id="p_hpw" value="${esc(plan.hours_per_week ?? '')}"></div><div><label>or total hours</label><input type="number" min="0" step="any" id="p_tot" value="${esc(plan.total_hours ?? '')}"></div></div></div>`}`;
 };
 // Hourly rate for a new document: project > customer > your default (the same order the time entries use).
 const AUTO_PRICED = new WeakSet();   // lines whose price was set by us, not typed by hand
@@ -338,7 +348,7 @@ function syncDoc() {
   if (!DOC || !$('#d_cust')) return;
   const g = i => $('#' + i)?.value, d = DOC;
   Object.assign(d, { customer_id: g('d_cust'), project_id: g('d_proj') || null, title: g('d_title'), date: g('d_date'), service_from: g('d_sf') || null, service_to: g('d_st') || null, reference: g('d_ref'), template_id: g('d_tpl'), language: g('d_lang'), intro: g('d_intro'), outro: g('d_outro'), notes: g('d_notes') });
-  if (d.coll === 'invoices') Object.assign(d, { due_date: g('d_due') || null, paid_date: g('d_paid') || null }); else Object.assign(d, { valid_until: g('d_valid') || null, plan: g('p_s') && g('p_e') ? { start: g('p_s'), end: g('p_e'), hours_per_week: +g('p_hpw') > 0 ? +g('p_hpw') : null, total_hours: +g('p_hpw') > 0 ? null : +g('p_tot') > 0 ? +g('p_tot') : null } : null });
+  if (d.coll === 'invoices') Object.assign(d, { due_date: g('d_due') || null, paid_date: g('d_paid') || null }); else if (d.coll === 'order_confirmations') { /* no due date, validity or plan */ } else Object.assign(d, { valid_until: g('d_valid') || null, plan: g('p_s') && g('p_e') ? { start: g('p_s'), end: g('p_e'), hours_per_week: +g('p_hpw') > 0 ? +g('p_hpw') : null, total_hours: +g('p_hpw') > 0 ? null : +g('p_tot') > 0 ? +g('p_tot') : null } : null });
   if ($('#d_vat')) d.vat_rate = +g('d_vat');
   document.querySelectorAll('[data-l]').forEach(inp => { const l = d.lines[+inp.dataset.l], k = inp.dataset.k; l[k] = ['qty', 'price', 'vat'].includes(k) ? (inp.value === '' ? (k === 'vat' ? null : 0) : parseFloat(inp.value)) : inp.value; });
 }
@@ -415,6 +425,64 @@ A.docStatus = async el => {
 };
 A.docAccept = async () => { await persistDoc(); const r = await api('POST', `offers/${DOC.id}/accept`); await loadAll(['offers', 'projects', 'contracts']); DOC = null; toast('Accepted – project' + (r.contract ? ' and contract' : '') + ' created'); location.hash = '#/project/' + r.project.id; };
 A.docToInvoice = async () => { await persistDoc(); const r = await api('POST', `offers/${DOC.id}/to-invoice`); DOC = null; await loadAll(['invoices']); location.hash = '#/doc/invoices/' + r.id; };
+/* progress strip of a numbered offer: Offer, PO, Order confirmation, Contract, Invoices, Paid, Fulfilled */
+function progressStrip(d, contract) {
+  const ocs = (S.d.order_confirmations || []).filter(o => o.offer_id === d.id && o.status === 'sent');
+  const invs = (S.d.invoices || []).filter(i => i.status !== 'draft' && i.status !== 'cancelled' && (i.offer_id === d.id || (contract?.project_id && i.project_id === contract.project_id)));
+  const href = id => '#/doc/invoices/' + id, projHref = contract?.project_id ? '#/project/' + contract.project_id : '';
+  const steps = [
+    ['offer', 'Offer', true, ''],
+    ['po', 'PO', !!d.po_number, d.po_attachment ? api.url('attachments/' + encodeURIComponent(d.po_attachment)) : ''],
+    ['oc', 'Order confirmation', ocs.length > 0, ocs.length ? '#/doc/order_confirmations/' + ocs[0].id : ''],
+    ['contract', 'Contract', !!contract, projHref],
+    ['invoices', 'Invoices', invs.length > 0, invs.length ? href(invs[0].id) : ''],
+    ['paid', 'Paid', invs.length > 0 && invs.every(i => i.status === 'paid'), invs.length ? '#/sales/invoices' : ''],
+    ['fulfilled', 'Fulfilled', contract?.status === 'done', projHref]];
+  const cur = steps.findIndex(x => !x[2]);
+  return `<div class="progress-strip" data-progress>${steps.map(([k, l, done, link], i) => {
+    const cls = `step ${done ? 'done' : ''} ${i === cur ? 'current' : ''}`, txt = `${done ? '✓ ' : ''}${esc(l)}`;
+    return `<span class="${cls}" data-step="${k}" ${done ? 'data-done="1"' : ''}>${done && link ? `<a href="${esc(link)}"${k === 'po' ? ' target="_blank" rel="noopener"' : ''}>${txt}</a>` : txt}</span>`;
+  }).join('<span class="arrow" aria-hidden="true">→</span>')}</div>`;
+}
+const PO_ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp,.gif';
+A.docRecordPo = async () => {
+  await persistDoc();
+  const o = DOC, st = { att: o.po_attachment || null, gen: 0, typed: new Set() };
+  openForm({
+    title: 'Record the customer’s order (PO)', saveLabel: 'Record order', vals: { po_number: o.po_number || '', po_date: o.po_date || todayISO() },
+    fields: [{ k: 'po_number', l: 'PO number' }, { k: 'po_date', l: 'PO date', t: 'date' }],
+    extra: `<div class="field"><label for="po_file">Order file (PDF / photo, optional)</label><input type="file" id="po_file" accept="${PO_ACCEPT}">${o.po_attachment ? `<div class="small"><a href="${api.url('attachments/' + encodeURIComponent(o.po_attachment))}" target="_blank" rel="noopener">Current file</a></div>` : ''}</div><div id="po_notes" class="small" aria-live="polite"></div>`,
+    note: '<p class="muted small">Choose the file first: the number and date are read from it and filled in for you to check.</p>',
+    save: async v => {
+      if (!v.po_number || !v.po_date) throw new Error('PO number and date are required');
+      const body = { po_number: v.po_number, po_date: v.po_date }; if (st.att) body.po_attachment = st.att;
+      await api('POST', `offers/${o.id}/order`, body);
+      await loadAll(['offers']); DOC = null; toast('Order recorded'); render();
+    }
+  });
+  ['po_number', 'po_date'].forEach(k => $('#f_' + k)?.addEventListener('input', () => { st.typed.add(k); $('#po_hint_' + k)?.remove(); }));
+  $('#po_file').addEventListener('change', guard(async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    const gen = ++st.gen, box = $('#po_notes'); box.textContent = 'Reading the file…';
+    const up = await api.upload(f); if (gen !== st.gen) return;
+    st.att = up.name;
+    let r; try { r = await api('POST', `offers/${o.id}/order/read`, { po_attachment: up.name }); } catch (e) { box.textContent = 'The file could not be read; please type the values.'; return; }
+    if (gen !== st.gen || !$('#po_notes')) return;
+    // never overwrite what the user typed: a field is filled only while it is untouched and empty (or still holds the default)
+    ['po_number', 'po_date'].forEach(k => {
+      const el = $('#f_' + k), dflt = k === 'po_date' && !o.po_date ? todayISO() : (o[k] || '');
+      if (!el || !r[k] || st.typed.has(k) || (el.value && el.value !== dflt)) return;
+      el.value = r[k]; $('#po_hint_' + k)?.remove();
+      el.insertAdjacentHTML('afterend', `<div class="small muted" id="po_hint_${k}" data-detected="${k}">detected – please check</div>`);
+    });
+    const warnTotal = r.total_matches === false, warnCust = r.customer_matches === false;
+    const lines = (r.notes || []).map(n => [n, (warnTotal && /total|differ/i.test(n)) || (warnCust && /customer|company/i.test(n))]);
+    if (warnTotal && !lines.some(l => l[1] && /total|differ/i.test(l[0]))) lines.push(['The total differs from the offer.', true]);
+    if (warnCust && !lines.some(l => l[1] && /customer|company/i.test(l[0]))) lines.push(['The customer on the order does not match the offer.', true]);
+    box.innerHTML = lines.map(([n, w]) => `<div class="po-note${w ? ' warn' : ''}" ${w ? 'data-warn' : ''}>${esc(n)}</div>`).join('');
+  }));
+};
+A.docToOc = async () => { await persistDoc(); const r = await api('POST', `offers/${DOC.id}/to-order-confirmation`); DOC = null; await loadAll(['order_confirmations']); toast('Order confirmation draft created'); location.hash = '#/doc/order_confirmations/' + r.id; };
 A.billTimeInto = () => A.billTime({ dataset: { cust: DOC.customer_id } });
 
 /* ================= EXPENSES ================= */
