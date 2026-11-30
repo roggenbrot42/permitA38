@@ -95,6 +95,7 @@ class PoReadService:
             for c in self.store.list("customers")
             if c.get("id") != cid
         ]
-        out["customer_matches"] = porules.customer_match(text, cust.get("name"), cust.get("vat_id"), others)
+        own = str((self.store.settings() or {}).get("company_name") or "")
+        out["customer_matches"] = porules.customer_match(text, cust.get("name"), cust.get("vat_id"), others, own)
         if out["customer_matches"] is False:
             out["notes"].append("The order seems to be addressed to another customer")
