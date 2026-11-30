@@ -7,7 +7,7 @@ import pytest
 from permita38.core.service.transfer import manifest
 
 from .test_data_import import codes, post_preview, post_run
-from .transfer_helpers import build_zip, export_archive, make_instance, seed, zip_files
+from .transfer_helpers import build_zip, export_archive, login, make_instance, seed, zip_files
 
 
 @pytest.fixture
@@ -110,3 +110,61 @@ def test_archive_without_order_confirmations_still_restores(source, target, tmp_
     assert res.status_code == 200, res.text
     assert dst_store.list("order_confirmations") == []
     assert dst_store.get("offers", ids["offer"]) is not None
+
+
+def _oc_only_source(tmp_path):
+    """Three numbered order confirmations; the first one has a PO file that no offer references."""
+    app, client = make_instance(tmp_path, "src2")
+    store = app.state.services.store
+    ids = seed(store)
+    po = store.save_attachment("po-oc.pdf", b"%PDF-1.4 demo oc purchase order")
+    for i in (1, 2, 3):
+        store.save(
+            "order_confirmations",
+            {
+                "number": f"AB-2026-{i:04d}",
+                "customer_id": ids["customer"],
+                "project_id": ids["project"],
+                "date": f"2026-03-0{i}",
+                "status": "sent",
+                "lines": [{"description": "Work", "quantity": 1, "unit_price": 100}],
+                **({"po_number": "PO-1", "po_attachment": po} if i == 1 else {}),
+            },
+        )
+    return client, ids, po
+
+
+def test_restore_reseeds_the_order_confirmation_counter(tmp_path, target):
+    client, ids, _ = _oc_only_source(tmp_path)
+    dst_app, dst_client, _ = target
+    archive = export_archive(client, include_accounts=True)
+    preview = post_preview(dst_client, archive).json()
+    assert preview["numbering"]["order_confirmations"]["highest_imported"] == "AB-2026-0003"
+    assert post_run(dst_client, archive).status_code == 200
+    dst_client = login(dst_app, "boss")  # the restore replaced the users
+    body = {
+        "customer_id": ids["customer"],
+        "date": "2026-03-10",
+        "lines": [{"description": "More work", "qty": 1, "price": 10}],
+    }
+    created = dst_client.post("/api/order_confirmations", json=body)
+    assert created.status_code == 200, created.text
+    fin = dst_client.post(f"/api/order_confirmations/{created.json()['id']}/finalize")
+    assert fin.status_code == 200, fin.text
+    assert fin.json()["number"] == "AB-2026-0004"
+
+
+def test_order_confirmation_po_file_is_checked_without_an_offer(tmp_path, target):
+    client, _, po = _oc_only_source(tmp_path)
+    _, dst_client, dst_store = target
+    archive = export_archive(client, include_accounts=True)
+    other = make_instance(tmp_path, "dst2")[1]
+    assert post_run(dst_client, archive).status_code == 200
+    path = dst_store.attachment_path(po)
+    assert path is not None
+    with open(path, "rb") as f:
+        assert f.read() == b"%PDF-1.4 demo oc purchase order"
+    files = zip_files(archive)
+    del files[f"attachments/{po}"]
+    res = post_preview(other, build_zip(files, tmp_path / "nopo.zip").read_bytes()).json()
+    assert "dangling_reference" in codes(res["warnings"] + res["errors"])

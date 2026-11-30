@@ -323,3 +323,28 @@ def test_accept_works_on_an_accepted_offer_but_not_twice(boss_client, sent_offer
     assert again.status_code == 409
     assert again.json()["detail"] == "The contract for this offer already exists."
     assert len(boss_client.get("/api/projects").json()) == 1
+
+
+def test_order_confirmations_change_neither_vat_nor_open_receivables(boss_client, cust, make_oc):
+    def invoice(status, **extra):
+        body = {
+            "customer_id": cust["id"],
+            "date": "2026-03-10",
+            "lines": [{"description": "Work", "qty": 1, "unit": "h", "price": 1000}],
+        }
+        inv = boss_client.post("/api/invoices", json=body)
+        assert inv.status_code == 200, inv.text
+        fin = boss_client.post(f"/api/invoices/{inv.json()['id']}/finalize")
+        assert fin.status_code == 200, fin.text
+        upd = boss_client.put(f"/api/invoices/{inv.json()['id']}", json={**fin.json(), "status": status, **extra})
+        assert upd.status_code == 200, upd.text
+
+    invoice("sent")  # open: 1190 gross
+    invoice("paid", paid_date="2026-03-20")  # paid: 190 VAT out
+    before = boss_client.get("/api/finance?year=2026").json()
+    assert before["open_receivables"] == 1190.0 and before["totals"]["vat_out"] == 190.0
+    make_oc()  # a numbered confirmation (lines worth 1000 net) dated in the same year
+    make_oc(finalize=False)
+    after = boss_client.get("/api/finance?year=2026").json()
+    assert after["open_receivables"] == 1190.0 and after["totals"]["vat_out"] == 190.0
+    assert after == before
