@@ -5,11 +5,31 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.4.0-alpha.9] - 2026-11-30
+
+The sales process from offer to fulfilled contract: the customer's order (PO) is stored and read from its PDF, a
+numbered order confirmation is sent, and a contract shows when it is ready to close. Invoices are finalized as *not
+sent* and move along with step buttons; their numbers and dates must rise together. Adds the migration
+`0019-order_confirmations`.
+
 **Upgrade note:** once an alpha.9 data folder holds finalized ("not sent") invoices, alpha.8 counts them as revenue
 and cannot save them; the order confirmation work adds a database migration, after which alpha.8 cannot open the
 data folder at all. Back up before upgrading and do not go back to alpha.8.
 
 ### Added
+- **Customer order (PO)** (#220): *Record order (PO)…* on a sent offer stores the customer's PO number, date and file
+  and marks the offer accepted. The PO PDF or photo is read locally and the number and date are filled in for you to
+  check (with a warning when the total or the customer does not match the offer). Invoices from the offer carry the PO
+  number and print it.
+- **Order confirmation** (#220): a separate numbered document (`AB-2026-0001`, own counter) created from the offer,
+  quoting the customer's PO and our offer; draft → finalize → *Mark as sent*, cancel keeps the number. New list under
+  Sales and a numbering card for it.
+- **Contract fulfilled** (#220): a contract that is fully invoiced and whose invoices are all paid shows *Ready to
+  close*; *Mark fulfilled* closes it (the app never closes it on its own). Accepting an offer links it to the project;
+  a second contract for the same offer is refused. A progress strip on the offer shows Offer → PO → Order confirmation
+  → Contract → Invoices → Paid → Fulfilled.
+- **Step buttons**: invoices and order confirmations move with *Back* / *Next* buttons (*Mark as sent*, *Mark as paid*
+  with the payment date, *Mark unpaid*, *Back to not sent…*) and a separate *Cancel*, instead of the status menu.
 - **Warnings for unsent invoices**: an invoice that is still *not sent* after its VAT month ended (or after the year
   end) is flagged on the invoice list, the Money page and in the editor, and by `permita38 check-db`. Send or cancel
   it before the VAT return or the year-end closing.
@@ -25,6 +45,9 @@ data folder at all. Back up before upgrading and do not go back to alpha.8.
   was cancelled." under the title, and the amount is struck through in the invoice list.
 - **Logo alignment** (#213): a fully transparent border around a PNG logo is cropped when the PDF is made, and the logo
   is right-aligned with the page margin. Logos that are already stored are fixed without uploading them again.
+- **Invoice numbers and dates rise together**: within a number series a later number can never carry an earlier
+  invoice date. Finalizing a back-dated draft offers to move its date; date edits that would break the order, or move a
+  number out of its year or month, are refused. `permita38 check-db` reports existing out-of-order pairs as warnings.
 - Saving an invoice or offer without a status keeps its status (it used to fall back to draft).
 
 ## [0.4.0-alpha.8] - 2026-11-27
@@ -538,7 +561,8 @@ limitations and what is planned for the next alphas. Not for production bookkeep
 ## [0.1.0]
 - Initial version as *Timely*: time tracking, weekly goal, forecast, offers, invoices, expenses, tax estimates.
 
-[Unreleased]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.8...HEAD
+[Unreleased]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.9...HEAD
+[0.4.0-alpha.9]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.8...v0.4.0-alpha.9
 [0.4.0-alpha.8]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.7...v0.4.0-alpha.8
 [0.4.0-alpha.7]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.6...v0.4.0-alpha.7
 [0.4.0-alpha.6]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.5...v0.4.0-alpha.6
