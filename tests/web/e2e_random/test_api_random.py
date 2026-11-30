@@ -244,7 +244,10 @@ class ApiSim:
             }
             for i in range(r.randint(1, 4))
         ]
-        return {"customer_id": cid, "title": f"{kind} {self.n}", "lines": lines, "status": "paid", "number": "HACK-1"}
+        body = {"customer_id": cid, "title": f"{kind} {self.n}", "lines": lines, "status": "paid", "number": "HACK-1"}
+        if kind == "offers":
+            body.update(po_number="HACK-PO", po_date="2001-01-01", po_attachment="abcdef12.pdf")
+        return body
 
     def op_doc_create(self):
         kind = self.rng.choice(["offers", "invoices"])
@@ -256,6 +259,8 @@ class ApiSim:
         d = r.json()
         assert d["status"] == "draft" and not d.get("number"), "a client must not choose status/number on create"
         assert d["date"] in days and d["template_id"] == "classic"
+        if kind == "offers":  # R1.4: an offer never takes its PO from the client (the PO belongs to /order)
+            assert not any(k.startswith("po_") for k in d), d
         for src, dst in zip(b["lines"], d["lines"], strict=True):
             exact = money(Decimal(str(src["qty"])) * Decimal(str(src["price"])))
             assert abs(money(dst["amount"]) - exact) <= Decimal("0.01"), (src, dst)  # float rounding tolerance
@@ -290,8 +295,12 @@ class ApiSim:
         # editing never changes the number; the client cannot rewrite it
         number = d["number"]
         d["number"], d["title"] = "HACK-2", "geändert"
+        if kind == "offers":
+            d.update(po_number="HACK-PO", po_date="2001-01-01")
         r = self.boss.http.put(f"/{kind}/{rid}", json=d)
         assert r.status_code == 200 and r.json()["number"] == number
+        if kind == "offers":
+            assert not any(k.startswith("po_") for k in r.json()), r.json()
         self.say(f"{kind} finalize {rid} -> {number}")
 
     def put_status(self, rid, status, **extra):
@@ -415,10 +424,19 @@ class ApiSim:
         no_po = h.post(f"/offers/{rid}/to-order-confirmation")
         assert no_po.status_code == 409 and no_po.json() == {"detail": "Record the customer's order (PO) first."}
         # record the PO: the offer is won
-        r = h.post(f"/offers/{rid}/order", json={**po, "po_number": f"  {po['po_number']}  "})
+        r = h.post(f"/offers/{rid}/order", json=po)
         assert r.status_code == 200, r.text
         got = r.json()
         assert (got["po_number"], got["po_date"], got["status"]) == (po["po_number"], today, "accepted"), got
+        # R1.4: the PO is owned by /order; an offer PUT can neither set nor drop it
+        forged = {**self.boss.get(f"/offers/{rid}"), "po_number": "HACK-PO", "po_date": "2001-01-01"}
+        forged["po_attachment"] = "abcdef12.pdf"
+        r = h.put(f"/offers/{rid}", json=forged)
+        assert r.status_code == 200 and (r.json()["po_number"], r.json()["po_date"]) == (po["po_number"], today), r.text
+        assert "po_attachment" not in r.json(), r.json()
+        dropped = {k: v for k, v in r.json().items() if not k.startswith("po_")}
+        r = h.put(f"/offers/{rid}", json=dropped)
+        assert r.status_code == 200 and r.json()["po_number"] == po["po_number"], r.text
         # the draft copy
         r = h.post(f"/offers/{rid}/to-order-confirmation")
         assert r.status_code == 200, r.text
@@ -429,10 +447,23 @@ class ApiSim:
         assert oc["service_from"] == today and oc["service_to"] == offer["plan"]["end"], oc
         again = h.post(f"/offers/{rid}/to-order-confirmation")
         assert again.status_code == 409 and again.json() == {"detail": "The order confirmation draft already exists."}
-        # a draft does not block a new PO; the confirmation keeps the copy it made
+        # R1.3: one live confirmation per offer also through the generic POST; offer_id never changes
+        generic = {k: v for k, v in oc.items() if k not in ("id", "created", "updated", "number", "status")}
+        r = h.post("/order_confirmations", json=generic)
+        assert r.status_code == 409 and r.json() == {"detail": "The order confirmation draft already exists."}, r.text
+        other = next((i for i in self.docs["offers"] if i != rid), None)
+        if other:
+            r = self.oc_put(oc["id"], "draft", offer_id=other)
+            assert r.status_code == 422, r.text
+        r = self.oc_put(oc["id"], "draft", offer_id=None)
+        assert r.status_code == 422, r.text
+        # R1.4: a draft blocks a new PO too
         newer = {**po, "po_number": po["po_number"] + "b"}
-        assert h.post(f"/offers/{rid}/order", json=newer).status_code == 200
-        assert self.boss.get(f"/order_confirmations/{oc['id']}")["po_number"] == po["po_number"]
+        r = h.post(f"/offers/{rid}/order", json=newer)
+        assert r.status_code == 409 and r.json() == {
+            "detail": "The order confirmation draft quotes this PO; cancel or delete it first."
+        }, r.text
+        assert self.boss.get(f"/offers/{rid}")["po_number"] == po["po_number"]
         # finalize: its own counter, never the offers' or invoices'
         r = h.post(f"/order_confirmations/{oc['id']}/finalize")
         assert r.status_code == 200, r.text
@@ -450,10 +481,9 @@ class ApiSim:
         assert r.status_code == 409 and r.json() == {"detail": "A numbered order confirmation cannot go back to draft."}
         assert h.delete(f"/order_confirmations/{oc['id']}").status_code == 409
         # the PO is quoted now
+        quoted = {"detail": f"The order confirmation {number} quotes this PO; cancel or delete it first."}
         r = h.post(f"/offers/{rid}/order", json=po)
-        assert r.status_code == 409 and r.json() == {
-            "detail": f"The order confirmation {number} quotes this PO; cancel it first."
-        }, r.text
+        assert r.status_code == 409 and r.json() == quoted, r.text
         again = h.post(f"/offers/{rid}/to-order-confirmation")
         assert again.status_code == 409 and again.json() == {
             "detail": f"The order confirmation {number} already exists."
@@ -470,20 +500,38 @@ class ApiSim:
         assert h.post(f"/offers/{rid}/order", json=newer).status_code == 200
         r = h.post(f"/offers/{rid}/to-order-confirmation")
         assert r.status_code == 200 and r.json()["po_number"] == newer["po_number"], r.text
-        assert h.delete(f"/order_confirmations/{r.json()['id']}").status_code == 204
-        assert h.get(f"/order_confirmations/{r.json()['id']}").status_code == 404
-        # the offer becomes a contract once; a second accept would create a second project
+        draft2 = r.json()["id"]
+        # R1.3: cancelled -> sent needs no other live confirmation and the same PO as the offer
+        r = self.oc_put(oc["id"], "sent")
+        assert r.status_code == 409 and r.json() == {"detail": "The order confirmation draft already exists."}, r.text
+        assert h.delete(f"/order_confirmations/{draft2}").status_code == 204
+        assert h.get(f"/order_confirmations/{draft2}").status_code == 404
+        r = self.oc_put(oc["id"], "sent")
+        assert r.status_code == 409 and r.json() == {
+            "detail": "The offer's PO differs from the one this order confirmation quotes."
+        }, r.text
+        assert h.post(f"/offers/{rid}/order", json=po).status_code == 200  # back to the quoted PO
+        r = self.oc_put(oc["id"], "sent")
+        assert r.status_code == 200 and r.json()["status"] == "sent", r.text
+        r = h.post(f"/offers/{rid}/order", json=newer)
+        assert r.status_code == 409 and r.json() == quoted, r.text
+        assert self.oc_put(oc["id"], "cancelled").status_code == 200
+        assert h.post(f"/offers/{rid}/order", json=newer).status_code == 200
+        # R1.1/R1.2: accept links the offer to its project; a second accept (contract or project) is refused
         acc = h.post(f"/offers/{rid}/accept")
         assert acc.status_code == 200 and acc.json()["contract"]["offer_id"] == rid, acc.text
+        project_id = acc.json()["project"]["id"]
+        assert self.boss.get(f"/offers/{rid}")["project_id"] == project_id
         for coll in ("projects", "contracts"):  # the accept made a project and a contract the model must know
             self.fix_model_after_fuzz(coll)
+        refused = {"detail": "The contract or project for this offer already exists."}
         again = h.post(f"/offers/{rid}/accept")
-        assert again.status_code == 409 and again.json() == {"detail": "The contract for this offer already exists."}
+        assert again.status_code == 409 and again.json() == refused, again.text
         # the PO travels to the invoice; order confirmations are no money
         r = h.post(f"/offers/{rid}/to-invoice")
         assert r.status_code == 200, r.text
         assert (r.json()["po_number"], r.json()["po_date"]) == (newer["po_number"], today), r.json()
-        assert "po_attachment" not in r.json()
+        assert "po_attachment" not in r.json() and r.json()["project_id"] == project_id, r.json()
         self.docs["invoices"][r.json()["id"]] = {
             "lines": offer["lines"],
             "status": "draft",
@@ -491,7 +539,112 @@ class ApiSim:
             "customer": offer["customer_id"],
         }
         self.docs["offers"][rid]["status"] = "accepted"
+        self.po_from_time(project_id, newer)
         self.say(f"offer {rid} -> PO -> order confirmation {number} (cancelled), contract, invoice with PO")
+        self.check_finance()
+
+    def po_from_time(self, project_id, po):
+        """R1.7: tracked time on the project of exactly one accepted offer with a PO carries that PO."""
+        if self.free_minutes(self.today.isoformat()) < 120:
+            return
+        proj = self.boss.get(f"/projects/{project_id}")
+        if not (proj.get("start") or "") <= self.today.isoformat() <= (proj.get("end") or "9999-12-31"):
+            return
+        r = self.boss.http.post(
+            "/entries",
+            json={
+                "user_id": self.boss_id,
+                "date": self.today.isoformat(),
+                "minutes": 30,
+                "project_id": project_id,
+                "billable": True,
+            },
+        )
+        if r.status_code not in (200, 201):
+            return
+        entry = r.json()["id"]
+        r = self.boss.http.post("/invoices/from-time", json={"project_id": project_id})
+        assert r.status_code in (200, 201), r.text
+        inv = r.json()
+        assert (inv.get("po_number"), inv.get("po_date")) == (po["po_number"], po["po_date"]), inv
+        assert self.boss.http.delete(f"/invoices/{inv['id']}").status_code == 204
+        assert self.boss.http.delete(f"/entries/{entry}").status_code == 204
+
+    # ---------------------------------------------------------------- invoice numbers and dates rise together (N, R3)
+    def new_invoice_draft(self, **patch) -> dict:
+        """A fresh draft (optionally with a changed date), known to the model; for the date-order scenario."""
+        b = self.doc_body("invoices")
+        d = self.boss.post("/invoices", {k: b[k] for k in ("customer_id", "title", "lines")})
+        if patch:
+            d = {**self.boss.get(f"/invoices/{d['id']}"), **patch}
+            assert self.boss.http.put(f"/invoices/{d['id']}", json=d).status_code == 200
+        self.docs["invoices"][d["id"]] = {
+            "lines": b["lines"],
+            "status": "draft",
+            "number": None,
+            "customer": b["customer_id"],
+        }
+        return d
+
+    def op_invoice_date_order(self):
+        h = self.boss.http
+        today = self.today
+        if date.today() != today or (today.month, today.day) in ((12, 31), (1, 1)):
+            return  # the scenario needs yesterday and tomorrow in the same year
+        numbered = [i for i, d in self.docs["invoices"].items() if d["number"]]
+        if not numbered:
+            d = self.new_invoice_draft()
+            r = h.post(f"/invoices/{d['id']}/finalize")
+            assert r.status_code == 200, r.text
+            self.numbers["invoices"] += 1
+            self.docs["invoices"][d["id"]].update(status="final", number=r.json()["number"])
+            numbered = [d["id"]]
+        # a draft dated yesterday must not take a number after an invoice dated today
+        yesterday = (today - timedelta(days=1)).isoformat()
+        stale = self.new_invoice_draft(date=yesterday)
+        r = h.post(f"/invoices/{stale['id']}/finalize")
+        assert r.status_code == 409, r.text
+        body = r.json()
+        newest = max(date.fromisoformat(self.boss.get(f"/invoices/{i}")["date"]) for i in numbered)
+        assert body["code"] == "numbering.date_order" and body["side"] == "before", body
+        assert body["bound_date"] == newest.isoformat() and body["suggested_date"] == max(newest, today).isoformat()
+        assert body["bound_number"] in {self.docs["invoices"][i]["number"] for i in numbered}, body
+        assert body["detail"].startswith(f"The invoice date {yesterday} is before "), body
+        assert not self.boss.get(f"/invoices/{stale['id']}").get("number"), "the refused finalize kept a number"
+        # the number was given back: the next finalize takes the same one
+        r = h.put(
+            f"/invoices/{stale['id']}", json={**self.boss.get(f"/invoices/{stale['id']}"), "date": today.isoformat()}
+        )
+        assert r.status_code == 200, r.text
+        r = h.post(f"/invoices/{stale['id']}/finalize")
+        assert r.status_code == 200, r.text
+        self.numbers["invoices"] += 1
+        want = f"RE-{today.year}-{self.numbers['invoices']:04d}"
+        assert r.json()["number"] == want, (r.json()["number"], want)
+        self.docs["invoices"][stale["id"]].update(status="final", number=want)
+        # moving an older number after a newer one, or out of its number's year, is refused; the record is unchanged
+        older = next(i for i in numbered if self.docs["invoices"][i]["number"] != want)
+        before = self.boss.get(f"/invoices/{older}")
+        r = self.put_status(older, None, date=(today + timedelta(days=1)).isoformat())
+        assert r.status_code == 409, r.text
+        assert r.json()["code"] == "numbering.date_order" and r.json()["side"] == "after", r.json()
+        higher = {
+            d["number"]
+            for d in self.docs["invoices"].values()
+            if d["number"] and d["number"] > self.docs["invoices"][older]["number"]
+        }
+        assert r.json()["bound_number"] in higher and r.json()["bound_date"] == today.isoformat(), r.json()
+        assert "suggested_date" not in r.json()
+        r = self.put_status(older, None, date=f"{today.year - 1}-01-01")
+        assert r.status_code == 409 and self.docs["invoices"][older]["number"] in r.json()["detail"], r.text
+        assert self.boss.get(f"/invoices/{older}") == before
+        # R1.8: another type's pattern is refused
+        pattern = self.boss.get("/numbering/status", type="invoice")["pattern"]
+        r = h.put("/numbering", json={"type": "order_confirmation", "pattern": pattern, "reason": "same as invoices"})
+        assert r.status_code == 400 and r.json() == {
+            "detail": "Invoices, offers and order confirmations need different patterns."
+        }, r.text
+        self.say(f"invoice date order: back-dated finalize refused, {want} issued, moves refused")
         self.check_finance()
 
     def op_doc_negative(self):
@@ -888,6 +1041,7 @@ class ApiSim:
         ("doc_reopen", 2),
         ("doc_negative", 1),
         ("order_confirmation", 3),
+        ("invoice_date_order", 1),
         ("from_time", 2),
         ("timer", 2),
         ("dashboard", 2),
@@ -900,7 +1054,10 @@ class ApiSim:
     def run(self, steps):
         for _ in range(steps):
             name = pick_weighted(self.rng, self.OPS)
-            if name in ("doc_create", "doc_negative", "from_time") and not self.model["customers"]:
+            if (
+                name in ("doc_create", "doc_negative", "from_time", "invoice_date_order", "order_confirmation")
+                and not self.model["customers"]
+            ):
                 name = "create"
             if name in ("update", "delete") and not any(self.model.values()):
                 name = "create"
