@@ -154,6 +154,50 @@ and `po_date` are required.
   - `POST /api/order_confirmations/{rid}/finalize`;
   - `GET /api/order_confirmations/{rid}/pdf`.
 
+### 3.7 Reading the PO (OCR prefill; maintainer, 2026-11-30)
+
+When a PO file is chosen in *Record order (PO)…*, the app reads it locally and **prefills** the PO number and date.
+The user checks the fields and saves. Nothing is stored by the read itself.
+
+- `POST /api/offers/{id}/order/read`, body `{po_attachment}`. Rights: `Needs("offers", "write")`. The attachment is
+  uploaded before, as in 3.1.
+- Response `PoReadOut`:
+  - `{po_number: str|null, po_date: str|null, total_net: str|null, total_gross: str|null,`
+    `customer_matches: bool|null, total_matches: bool|null, ocr: bool, notes: [str]}`;
+  - money as decimal strings;
+  - `notes` hold short reasons, e.g. `No order number found`, `Total 1,190.00 differs from the offer (1,309.00)`,
+    `Text recognition is not installed; only PDFs with text can be read`.
+- **Reading:** the same local pipeline as the old-document scan:
+  - `core/receipts/runner.read_file`: PDF text first, OCR (Tesseract) for photos and scanned PDFs when it is
+    installed, in the worker subprocess with its time and size limits;
+  - the same upload checks (`check_upload`);
+  - no network.
+- **Rules:** a new module `core/receipts/porules.py` takes the extracted words and lines, like `docrules`.
+  - **PO number:** the value after a label (case-insensitive, `:`/`.`/`#`/`No.` optional): `Bestellnummer`,
+    `Bestell-Nr`, `Bestellung`, `Bestell Nr`, `PO`, `PO number`, `P.O.`, `Purchase order`, `Order no`,
+    `Order number`, `Auftragsnummer`, `Auftrags-Nr`. The value is 1–60 characters of letters, digits and `-/._`.
+    - Our own offer number is never taken as the PO number, even when it appears in the text. The customer usually
+      quotes it.
+    - When there are several candidates, the first after a label wins, and a note lists the others.
+  - **Date:** after `Bestelldatum`, `Datum`, `Order date`, `Date`. German (`31.03.2026`, `31. März 2026`) and ISO
+    forms. Reuse the date parsing of `docrules` / `textrules`.
+  - **Totals:** reuse the total detection of `docrules`. `total_matches` compares with the offer's net or gross
+    (exact to the cent); null when no total is found.
+  - **Customer:** `customer_matches` is true when the offer customer's name or VAT id appears in the text, false when
+    another company of the customer list appears, null otherwise.
+- **Failure** (unreadable file, timeout): 200 with all fields null and a note. It never returns 500, and the user
+  types the values.
+- **Web:** on choosing the file, upload it, call `read`, and fill the empty fields.
+  - A small `detected – please check` hint sits next to filled fields.
+  - The notes show under the form; a `total_matches: false` or `customer_matches: false` note in `warn` style.
+  - Fields the user already typed are never overwritten.
+- **Tests** (`tests/backend/test_po_read.py`):
+  - fake POs rendered with the project's own PDF writer (`core/pdf.Pdf`), in German and English layouts: number,
+    date and total found; own offer number ignored; total mismatch noted; a customer mismatch;
+  - a text-less PDF without OCR gives a note and null fields;
+  - a non-image upload is refused by `check_upload`.
+  - The OCR path is mocked at `runner.read_file`, as the receipt-scan tests do.
+
 ### 3.4 PO number on invoices
 
 - `offer_to_invoice` copies `po_number` and `po_date` from the offer.
@@ -276,7 +320,8 @@ status `confirmed`. Rights: `Needs("contracts")`.
 | OC5a integrity + repo importer | OC1, after alpha.9 G/R1 merged | `core/service/integrity.py`, `core/repository/importer.py`, `tests/backend/test_order_confirmation_integrity.py` |
 | OC5b transfer | OC1 | `core/service/transfer/importer.py`, `core/service/transfer/upgrades.py`, `tests/backend/test_order_confirmation_transfer.py` |
 | OC6 closing | – | `core/service/planner/load.py` (or a new `core/service/contract_closing.py`), the contracts router, `tests/backend/test_contract_closing.py` |
-| OC7 web | OC3, OC6 | `web/app2.js`, `web/app.js`, `web/numbering.js`, `web/style.css`, `tests/web/test_order_confirmation_ui.py` |
+| OC9 PO read | OC1 | `core/receipts/porules.py`, `core/service/po_read.py`, `api/routers/po_read.py` (+ registration in `api/server.py`), `tests/backend/test_po_read.py`, `tests/backend/test_rbac.py`, `api/openapi.json` |
+| OC7 web | OC3, OC6, OC9 | `web/app2.js`, `web/app.js`, `web/numbering.js`, `web/style.css`, `tests/web/test_order_confirmation_ui.py` |
 | OC8 models | OC3 | `tests/backend/randomized/test_api_stateful.py`, `tests/web/e2e_random/test_api_random.py`, `tests/web/e2e_random/test_user_journeys_random.py` |
 
 ## 8. Impact on 0.5.0-alpha.1 (#196)
