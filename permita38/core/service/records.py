@@ -111,7 +111,13 @@ class RecordService:
         old = self.store.get(coll, rid) if _valid_id(rid) else None
         if not old:
             raise ServiceError(404, "Not found")
-        return self._write(me, coll, {**data, "id": rid, "created": old.get("created")}, old)
+        if coll != "invoices":
+            return self._write(me, coll, {**data, "id": rid, "created": old.get("created")}, old)
+        with self.store.transaction():  # R3.7: read, checks and save in one transaction; a finalize cannot slip in
+            old = self.store.get(coll, rid)
+            if not old:
+                raise ServiceError(404, "Not found")
+            return self._write(me, coll, {**data, "id": rid, "created": old.get("created")}, old)
 
     def adopt_expense(self, me: dict, expense: dict, supplier_id: str) -> dict:
         """adopt-vendors: the expense gets the supplier through the normal write rules; its vendor text stays as typed."""
@@ -337,9 +343,10 @@ class RecordService:
                     409,
                     f"The number {old['number']} belongs to {period}; keep the date in that period or cancel the {word}.",
                 )
-            msg = numbering.date_order_violation(coll, old["number"], new_day, old.get("id"))  # invoices only
-            if msg:
-                raise ServiceError(409, msg, body={"code": "numbering.date_order"})
+            if not oc:  # rule N: invoices only
+                err = numbering.date_order_error("invoices", old["number"], new_day, old.get("id"), old_day=old_day)
+                if err:
+                    raise err
 
     def prepare_document(self, doc: dict, old: dict | None, coll: str = "invoices") -> dict:
         st = effective_settings(self.store.settings())

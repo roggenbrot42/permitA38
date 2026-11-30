@@ -45,9 +45,9 @@ class SalesService:
             base = calc.d(doc.get("date")) or date.today()
             if not doc.get("number"):
                 doc["number"] = self.numbering.allocate(coll, base)
-                msg = self.numbering.date_order_violation(coll, doc["number"], base, rid, finalizing=True)
-                if msg:  # raising inside the transaction gives the number back
-                    raise ServiceError(409, msg, body={"code": "numbering.date_order"})
+                err = self.numbering.date_order_error(coll, doc["number"], base, rid, finalizing=True)
+                if err:  # raising inside the transaction gives the number back
+                    raise err
             if doc.get("status", "draft") == "draft":
                 doc["status"] = "final" if coll in ("invoices", "order_confirmations") else "sent"
             if coll == "invoices" and not doc.get("due_date"):
