@@ -247,6 +247,36 @@ strictest case and therefore the safe default.
     is injected or the date is computed relative to today.
   - browser: the banner shows the count for a final invoice dated in an earlier month.
 
+## R1. Decisions after review round 1 (architect, 2026-11-30)
+
+- **R1.1 Invoice target statuses.** A PUT on an invoice may only set `draft` (unnumbered), `final`, `sent`, `paid` or
+  `cancelled`. `accepted` / `rejected` on an invoice give **422** `Invoices cannot be accepted or rejected.`
+- **R1.2 Offers never take `final`.** A POST or PUT of an offer with `status: "final"` gives **422**
+  `Offers have no status final.`
+- **R1.3 Legacy numbered draft** (imported, or written by an older version) is treated like `final`:
+  - it may stay `draft` on PUT;
+  - it may go to `final`, `sent`, `paid` or `cancelled`.
+- **R1.4 Legacy unnumbered non-draft** (sent, paid or cancelled without a number): a PUT keeps its status, as on main.
+  Only an unnumbered `draft` stays forced to `draft`. The spec's "exists already" in B1 was wrong; this replaces it.
+- **R1.5 Date of a numbered invoice.**
+  - A PUT that changes `date` is refused when the stored number matches the current pattern and is date-consistent
+    for the old date but not for the new one (`pattern.date_consistent`). The response is **409**
+    `The number <n> belongs to <period>; keep the date in that period or cancel the invoice.`
+  - A number that does not match the pattern is not checked.
+  - `due_date` is not recomputed.
+- **R1.6 Tests added:**
+  - header right-alignment through `documents.render` (the `cm` x of the logo equals `right - w*k`);
+  - procurement revenue skips `final`;
+  - reopen refused for an `imported` invoice without `original_pdf`;
+  - a write-capable boss token gets 403 on reopen.
+- **R1.7 Release note:** alpha.8 opening an alpha.9 data folder counts `final` invoices as revenue and refuses to save
+  them (422). Do not go back to alpha.8 once invoices are finalized.
+- **D additions** (from the logic review, recorded in #216):
+  - the accounting initialisation `_issued` and the payment and credit-note guards test `!= "draft"`, and must exclude
+    `final`;
+  - the alpha.9 transition rules live in `RecordService.prepare_document` and must be ported to 0.5's
+    `SalesService.update_invoice`.
+
 ## E. Work packages
 
 | WP | Agent | Files | Content |
