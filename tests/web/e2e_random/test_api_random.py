@@ -278,11 +278,12 @@ class ApiSim:
         self.numbers[kind] += 1
         prefix = "AN" if kind == "offers" else "RE"
         assert d["number"] == f"{prefix}-{self.today.year}-{self.numbers[kind]:04d}", d["number"]
-        assert d["status"] == "sent"
+        want = "final" if kind == "invoices" else "sent"  # a finalized invoice is not sent yet; offers go to "sent"
+        assert d["status"] == want
         assert d.get("due_date" if kind == "invoices" else "valid_until")
         again = self.boss.post(f"/{kind}/{rid}/finalize")
         assert again["number"] == d["number"], "finalize must be idempotent (gap-free numbering)"
-        self.docs[kind][rid].update(status="sent", number=d["number"])
+        self.docs[kind][rid].update(status=want, number=d["number"])
         pdf = self.boss.http.get(f"/{kind}/{rid}/pdf")
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF") and "pdf" in pdf.headers["content-type"]
         # editing never changes the number; the client cannot rewrite it
@@ -292,8 +293,78 @@ class ApiSim:
         assert r.status_code == 200 and r.json()["number"] == number
         self.say(f"{kind} finalize {rid} -> {number}")
 
+    def put_status(self, rid, status, **extra):
+        inv = self.boss.get(f"/invoices/{rid}")
+        if status is None:
+            inv.pop("status", None)  # an omitted status keeps the old one
+        else:
+            inv["status"] = status
+        inv.update(extra)
+        return self.boss.http.put(f"/invoices/{rid}", json=inv)
+
+    def op_doc_mark_sent(self):
+        final = [i for i, d in self.docs["invoices"].items() if d["status"] == "final"]
+        if not final:
+            return
+        rid = self.rng.choice(final)
+        r = self.put_status(rid, None if self.rng.random() < 0.3 else "final")  # an edit keeps it "final"
+        assert r.status_code == 200 and r.json()["status"] == "final", r.text
+        r = self.put_status(rid, "sent")
+        assert r.status_code == 200 and r.json()["status"] == "sent", r.text
+        self.docs["invoices"][rid]["status"] = "sent"
+        self.say(f"invoice {rid} marked as sent")
+        self.check_finance()
+
+    def op_doc_transitions(self):
+        """The refused status changes of a numbered invoice, with their exact answers."""
+        numbered = [i for i, d in self.docs["invoices"].items() if d["number"]]
+        if not numbered:
+            return
+        rid = self.rng.choice(numbered)
+        old = self.docs["invoices"][rid]["status"]
+        draft = self.put_status(rid, "draft")
+        assert draft.status_code == 409 and draft.json() == {"detail": "A numbered invoice cannot go back to draft."}, (
+            old,
+            draft.text,
+        )
+        if old != "final":
+            r = self.put_status(rid, "final")
+            assert r.status_code == 409 and "reopen" in r.json()["detail"], (old, r.text)
+        keep = self.put_status(rid, None)
+        assert keep.status_code == 200 and keep.json()["status"] == old, (old, keep.text)
+        assert self.boss.get(f"/invoices/{rid}")["status"] == old
+        self.say(f"invoice {rid} ({old}) refused draft/final, omitted status kept")
+
+    def op_doc_reopen(self):
+        invoices = self.docs["invoices"]
+        if not invoices:
+            return
+        rid = self.rng.choice(list(invoices))
+        d = invoices[rid]
+        if d["status"] == "sent" and self.rng.random() < 0.4:
+            assert self.put_status(rid, "cancelled").status_code == 200
+            d["status"] = "cancelled"
+        path = f"/invoices/{rid}/reopen"
+        assert self.member.http.post(path, json={"reason": "member"}).status_code == 403, "boss only"
+        for bad in ("", "   ", "x" * 501):
+            assert self.boss.http.post(path, json={"reason": bad}).status_code == 422, bad
+        assert self.boss.http.post(f"/invoices/{'deadbeef0000'}/reopen", json={"reason": "x"}).status_code == 404
+        r = self.boss.http.post(path, json={"reason": "  never left my hands  "})
+        if d["status"] in ("sent", "cancelled"):
+            assert r.status_code == 200 and r.json()["status"] == "final", r.text
+            assert r.json()["number"] == d["number"], "the number stays"
+            d["status"] = "final"
+        elif d["status"] == "paid":
+            assert r.status_code == 409 and "Reverse the payment" in r.json()["detail"], r.text
+        elif d["status"] == "final":
+            assert r.status_code == 409 and r.json() == {"detail": "The invoice is not sent yet."}, r.text
+        else:
+            assert r.status_code == 409, r.text
+        self.say(f"invoice {rid} reopen -> {r.status_code}")
+        self.check_finance()
+
     def op_doc_pay(self):
-        sent = [i for i, d in self.docs["invoices"].items() if d["status"] == "sent"]
+        sent = [i for i, d in self.docs["invoices"].items() if d["status"] in ("sent", "final")]
         if not sent:
             return
         rid = self.rng.choice(sent)
@@ -326,6 +397,7 @@ class ApiSim:
                 groups += len(d["lines"])
         tol = Decimal("0.01") * max(groups, 1)
         assert abs(money(fin["revenue"]) - rev) <= tol, (fin["revenue"], rev)
+        self.check_receivables()
         net = sum(
             (
                 Decimal(str(x["net"])) * Decimal(str(x.get("deductible", 100))) / 100
@@ -334,6 +406,21 @@ class ApiSim:
             Decimal(0),
         )
         assert abs(money(fin["expenses"]) - net) <= Decimal("0.01") * max(len(self.model["expenses"]), 1)
+
+    def check_receivables(self):
+        """Open receivables are the gross of the sent invoices only: "final" (not sent yet) and "draft" do not count."""
+        st = self.boss.get("/settings")
+        rate = Decimal(0) if st.get("kleinunternehmer") else Decimal(str(st.get("vat_rate", 19))) / 100
+        net = Decimal(0)
+        lines = 0
+        for d in self.docs["invoices"].values():
+            if d["status"] == "sent":
+                net += sum(
+                    (money(Decimal(str(ln["qty"])) * Decimal(str(ln["price"]))) for ln in d["lines"]), Decimal(0)
+                )
+                lines += len(d["lines"])
+        got = money(self.boss.get("/finance", year=self.today.year)["open_receivables"])
+        assert abs(got - net * (1 + rate)) <= Decimal("0.02") * max(lines, 1), (got, net, rate)
 
     # ---------------------------------------------------------------- invoice from tracked time
     def op_from_time(self):
@@ -677,6 +764,9 @@ class ApiSim:
         ("doc_create", 5),
         ("doc_finalize", 5),
         ("doc_pay", 4),
+        ("doc_mark_sent", 3),
+        ("doc_transitions", 2),
+        ("doc_reopen", 2),
         ("doc_negative", 1),
         ("from_time", 2),
         ("timer", 2),
