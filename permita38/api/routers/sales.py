@@ -4,7 +4,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Response
 from pydantic import Field
 
-from permita38.api.deps import Needs, ServicesDep
+from permita38.api.deps import Needs, ServicesDep, SessionOnly
 from permita38.core import validation as v
 from permita38.core.models import Document, ReopenIn
 
@@ -61,6 +61,7 @@ def finalize_invoice(rid: str, _: Annotated[dict, Needs("invoices", "write")], s
     response_model=DocumentResult,
     response_model_exclude_none=True,
     summary="take a sent or cancelled invoice back to final (not sent yet); boss only, logged with a reason",
+    dependencies=[SessionOnly],
 )
 def reopen_invoice(
     rid: str, body: ReopenIn, _: Annotated[dict, Needs("settings", "write", full=True)], services: ServicesDep

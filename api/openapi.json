@@ -4043,9 +4043,6 @@
         "security": [
           {
             "HTTPBearer": []
-          },
-          {
-            "ApiToken": []
           }
         ],
         "parameters": [

@@ -366,6 +366,7 @@ def test_every_route_is_denied_exactly_where_the_matrix_says(app, clients):
 # Hand-written: the routes an API token can never use (credentials, two-factor, user administration, token management,
 # settings writes, numbering/import/calendar writes). Everything else under /api/auth is either public or `me`.
 SESSION_ONLY = {
+    ("POST", "/api/invoices/{rid}/reopen"),
     ("GET", "/api/settings/personal-tax"),
     ("PUT", "/api/settings/personal-tax"),
     ("GET", "/api/settings/work-limits"),
