@@ -261,3 +261,33 @@ def test_po_file_hidden_without_attachments_rights_and_no_second_accept(browser,
     pg.wait_for_selector("#f_po_number")
     assert pg.locator("#po_file").count() == 0
     ctx.close()
+
+
+def test_rejected_offer_shows_no_accept_button(browser, srv):
+    h = {"Authorization": "Bearer " + srv.token}
+    c = httpx.post(srv.base + "/api/customers", headers=h, json={"name": "Acme Demo GmbH"}).json()
+    r = httpx.post(
+        srv.base + "/api/offers",
+        headers=h,
+        json={
+            "customer_id": c["id"],
+            "date": date.today().isoformat(),
+            "title": "Demo build",
+            "lines": [{"description": "Work", "qty": 40, "unit": "h", "price": 100}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    oid = r.json()["id"]
+    assert httpx.post(srv.base + f"/api/offers/{oid}/finalize", headers=h).status_code == 200
+    offer = httpx.get(srv.base + f"/api/offers/{oid}", headers=h).json()
+    assert offer["number"]
+    offer["status"] = "rejected"
+    assert httpx.put(srv.base + f"/api/offers/{oid}", headers=h, json=offer).status_code == 200
+    ctx, pg = _page(browser, srv)
+    errors: list[str] = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(srv.base + f"/#/doc/offers/{oid}")
+    pg.wait_for_selector('button[data-a="docSave"]')
+    assert pg.locator('[data-a="docAccept"]').count() == 0
+    assert errors == []
+    ctx.close()
