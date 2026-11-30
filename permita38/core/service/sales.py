@@ -101,10 +101,11 @@ class SalesService:
 
     def _accept_offer(self, rid: str) -> dict:
         o = self._get("offers", rid)
-        if self.store.find("contracts", offer_id=rid):
-            raise ServiceError(409, "The contract for this offer already exists.")
+        if not o.get("number") or o.get("status") not in ("sent", "accepted"):
+            raise ServiceError(409, "Finalize and send the offer first.")
+        if self.store.find("contracts", offer_id=rid) or self.store.find("projects", offer_id=rid):
+            raise ServiceError(409, "The contract or project for this offer already exists.")
         o["status"] = "accepted"
-        o = self.store.save("offers", o)
         plan = o.get("plan") or {}
         existing = self.store.get("projects", o["project_id"]) if o.get("project_id") else None
         if existing and project_kind(existing) == "internal":
@@ -142,6 +143,8 @@ class SalesService:
                     end=plan.get("end"),
                 ),
             )
+        o["project_id"] = proj["id"]  # the offer, its order confirmation and its invoices live on this project
+        o = self.store.save("offers", o)
         out = {"offer": o, "project": proj, "contract": None}
         if plan and plan.get("start") and plan.get("end"):
             c = dict(
@@ -173,8 +176,13 @@ class SalesService:
             if not o.get("number") or o.get("status") not in ("sent", "accepted"):
                 raise ServiceError(409, "Finalize and send the offer first.")
             oc = self._live_order_confirmation(rid)
-            if oc and oc.get("number"):
-                raise ServiceError(409, f"The order confirmation {oc['number']} quotes this PO; cancel it first.")
+            if not po_number.strip():
+                raise ServiceError(422, "The PO number is required")
+            if oc:
+                raise ServiceError(
+                    409,
+                    f"The order confirmation {oc.get('number') or 'draft'} quotes this PO; cancel or delete it first.",
+                )
             if po_attachment and self.store.attachment_path(po_attachment) is None:
                 raise ServiceError(422, "Unknown attachment")
             o["po_number"], o["po_date"] = po_number, po_date
@@ -244,6 +252,16 @@ class SalesService:
         check_billable_project(self.store, inv, None)  # an old offer whose project was made personal later
         return self.store.save("invoices", self.records.prepare_document(inv, None))
 
+    def _unambiguous_po_offer(self, proj: dict | None) -> dict | None:
+        """The project's accepted offer with a PO, only when exactly one such offer is linked to the project."""
+        if not proj:
+            return None
+        ids = {proj["offer_id"]} if proj.get("offer_id") else set()
+        ids |= {c["offer_id"] for c in self.store.find("contracts", project_id=proj["id"]) if c.get("offer_id")}
+        offers = [self.store.get("offers", i) for i in sorted(ids)]
+        found = [o for o in offers if o and o.get("status") == "accepted" and o.get("po_number")]
+        return found[0] if len(found) == 1 else None
+
     def invoice_from_time(
         self, customer_id: str | None, project_id: str | None, date_from: str | None, date_to: str | None
     ) -> dict:
@@ -300,7 +318,7 @@ class SalesService:
         if project_id:
             inv["project_id"] = project_id
         inv = {k: v for k, v in inv.items() if v is not None}
-        offer = self.store.get("offers", proj["offer_id"]) if proj and proj.get("offer_id") else None
+        offer = self._unambiguous_po_offer(proj)
         for k in ("po_number", "po_date"):  # the customer's order of the project's offer is printed on its invoices
             if offer and offer.get(k):
                 inv[k] = offer[k]
