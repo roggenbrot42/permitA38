@@ -4836,6 +4836,40 @@
         ]
       }
     },
+    "/api/contracts/closing": {
+      "get": {
+        "tags": [
+          "contracts"
+        ],
+        "summary": "value, invoiced, open and readiness to close per confirmed contract",
+        "operationId": "closing_api_contracts_closing_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "object",
+                  "title": "Response Closing Api Contracts Closing Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ]
+      }
+    },
     "/api/customers": {
       "get": {
         "tags": [
