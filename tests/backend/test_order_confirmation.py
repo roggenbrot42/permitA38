@@ -344,9 +344,7 @@ def mark_paid(client, iid, **extra):
     ``paid`` request, alpha9-merge.md 6)."""
     inv = client.get(f"/api/invoices/{iid}").json()
     body = {k: v for k, v in inv.items() if k not in ("id", "created", "updated")}
-    r = client.put(
-        f"/api/invoices/{iid}", json={**body, "status": "paid", "paid_date": date.today().isoformat(), **extra}
-    )
+    r = client.put(f"/api/invoices/{iid}", json={**body, "status": "paid", "paid_date": date.today().isoformat(), **extra})
     assert r.status_code == 200, r.text
 
 
