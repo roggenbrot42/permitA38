@@ -202,7 +202,7 @@ class ImportService:
     def _save_imported(self, coll: str, rec: dict, old: dict | None) -> dict:
         """Write one imported record under the accounting rules; returns it as finally stored.
 
-        Invoices (not drafts) are issued through ``SalesService.finalize``: the file's number is kept, the ``issued``
+        Invoices (not drafts) are numbered through ``SalesService.finalize`` and issued through ``SalesService._issue``: the file's number is kept, the ``issued``
         snapshot is written, and the issue entry posts once accounting runs. A ``paid`` row with a date becomes a
         payment row (and entry) through ``PaymentService.materialize``; ``cancelled`` stays issued and is flagged for
         review. Expenses go through the expense hook, which posts or reposts the bill entry."""
@@ -216,6 +216,9 @@ class ImportService:
         if saved.get("status") == "cancelled":
             saved = self.store.save(coll, {**saved, "review": REVIEW_CANCELLED})
         saved = self.sales.finalize(coll, saved["id"], SYSTEM_USER)
+        if saved.get("status") in ("sent", "paid", "cancelled") and not saved.get("issued"):
+            with self.store.transaction():  # issuing moved from finalize to Mark as sent (alpha9-merge.md 1)
+                saved = self.sales._issue(self.store.get(coll, saved["id"]) or saved, SYSTEM_USER)
         if (
             saved.get("status") == "paid"
             and saved.get("paid_date")
