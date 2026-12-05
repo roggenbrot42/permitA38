@@ -1602,7 +1602,11 @@ class ApiMachine(RuleBasedStateMachine):
                 body["amounts"] = {"19": "1.00"}
             r = self.call("POST", f"/invoices/{rid}/credit-notes", boss, json=body)
         assert (r.status_code, r.json()) == (409, {"detail": "The invoice is not sent yet. Mark it as sent first."}), (
-            what, self.m["invoices"][rid]["status"], r.status_code, r.text)
+            what,
+            self.m["invoices"][rid]["status"],
+            r.status_code,
+            r.text,
+        )
 
     @precondition(lambda self: self.m["invoices"])
     @rule(

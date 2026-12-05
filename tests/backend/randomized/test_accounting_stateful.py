@@ -67,6 +67,7 @@ class AccountingMachine(RuleBasedStateMachine):
             self.req("POST", "/customers", json={"name": f"Demo Client {i}"}).json()["id"] for i in (1, 2)
         ]
         self.basis = "accrual"
+        self.vat = "soll"
         self.inv: dict[str, Inv] = {}
         self.credit_docs: list[str] = []
         self.max_numbered = date.min  # the invoice number sequence follows the date order (rule N): no number below it
@@ -82,6 +83,7 @@ class AccountingMachine(RuleBasedStateMachine):
     @initialize(basis=st.sampled_from(["accrual", "accrual", "eur"]), vat=st.sampled_from(["soll", "ist"]))
     def open_accounting(self, basis, vat):
         self.basis = basis
+        self.vat = vat
         r = self.req(
             "POST", "/accounting/years", json={"year": YEAR, "chart": "skr03", "income_basis": basis, "vat_basis": vat}
         )
@@ -178,6 +180,11 @@ class AccountingMachine(RuleBasedStateMachine):
     def mark_sent_rule(self, data):
         self.mark_sent(data.draw(st.sampled_from([m for m in self.inv.values() if m.stage == "final"])))
 
+    @property
+    def posts_issue(self) -> bool:
+        """An issue entry exists unless income is cash basis (EÜR) and VAT is on receipt (nothing to book yet)."""
+        return not (self.basis == "eur" and self.vat == "ist")
+
     def mark_sent(self, m: Inv):
         """final -> sent is the issue event: the snapshot and one ``issue`` posting. It works also when the invoice is
         dated in a locked month (the late-document rule moves the booking date, no 409): the journal invariant checks it."""
@@ -191,7 +198,7 @@ class AccountingMachine(RuleBasedStateMachine):
         m.issue()
         j = r.json()
         assert j["status"] == "sent"
-        want = before + (1 if self.basis == "accrual" else 0)  # the issue entry exists only under accrual income
+        want = before + (1 if self.posts_issue else 0)
         assert len(self.entries()) == want, "Mark as sent must book exactly the issue entry"
         m.due_date = j["due_date"]
         issued = j["issued"]
@@ -217,7 +224,7 @@ class AccountingMachine(RuleBasedStateMachine):
         got = self.get(m)
         (pay,) = got["payments"]
         m.pay(pay["id"], day, m.G)
-        assert len(self.entries()) >= before + (2 if self.basis == "accrual" else 1), "issue and payment entries expected"
+        assert len(self.entries()) >= before + (2 if self.posts_issue else 1), "issue and payment entries expected"
         assert got["issued"]["gross"] == fmt(m.G)
         m.due_date = got["due_date"]
         self.check_inv(m, got)
@@ -247,12 +254,19 @@ class AccountingMachine(RuleBasedStateMachine):
             assert r.json()["status"] == "final" and "cancelled_unsent" not in r.json(), r.json()
             assert len(self.entries()) == before
             m.stage = "final"
-        elif m.stage == "issued":  # accounting is initialised from 1 January: every issued invoice is posted
-            self.refused(r, 409, before, "reopen of a posted invoice")
-            assert r.json()["detail"] in (
-                "This invoice is posted. Issue a credit note (storno) instead of reopening it.",
-                "Reverse the payment first: set the status to sent.",
-            ), r.text
+        elif m.stage == "issued" and not self.posts_issue and m.label == "sent" and not m.rows and not m.credits:
+            # issued but not posted (nothing to book): allowed, the snapshot goes (alpha9-merge.md 2)
+            assert r.status_code == 200, r.text
+            assert r.json()["status"] == "final" and not r.json().get("issued"), r.json()
+            assert len(self.entries()) == before
+            m.stage, m.draft = "final", True
+        elif m.stage == "issued":  # posted, or paid / credited / relabelled: refused, nothing changes
+            self.refused(r, 409, before, "reopen of an issued invoice")
+            if self.posts_issue and m.label == "sent" and not m.rows and not m.credits:
+                assert (
+                    r.json()["detail"]
+                    == "This invoice is posted. Issue a credit note (storno) instead of reopening it."
+                )
         else:
             self.refused(r, 409, before, f"reopen of a {m.stage} invoice")
 
