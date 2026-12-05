@@ -22,7 +22,7 @@ pydantic==2.14.3
     #   fastapi
 pydantic-core==2.50.4
     # via pydantic
-pypdfium2==5.15.0
+pypdfium2==5.15.2
     # via permita38 (pyproject.toml)
 python-multipart==0.0.33
     # via permita38 (pyproject.toml)
