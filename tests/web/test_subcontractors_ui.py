@@ -173,6 +173,15 @@ class FakeApi:
     def calls(self, method, path):
         return [r for r in self.requests if r[0] == method and r[1] == path]
 
+    def wait_call(self, pg, method, path, timeout_ms=5000):
+        """The first matching request, once the page has sent it (a click returns before the fetch goes out)."""
+        for _ in range(timeout_ms // 50):
+            found = self.calls(method, path)
+            if found:
+                return found[0]
+            pg.wait_for_timeout(50)
+        raise AssertionError(f"no {method} {path} request within {timeout_ms} ms")
+
     def handle(self, route):
         req = route.request
         url = urlparse(req.url)
@@ -1367,7 +1376,7 @@ def test_allocations_dialog_creates_a_subcontractor_row_with_total_hours_and_rat
     assert api.calls("POST", "allocations") == []
     pg.fill("#al_rate", "75.5")
     dlg.locator("[data-a=alSave]").click()
-    body = api.calls("POST", "allocations")[0][3]
+    body = api.wait_call(pg, "POST", "allocations")[3]
     assert body == {
         "project_id": "a1b2c3d4",
         "start": "2026-03-02",
@@ -1410,7 +1419,7 @@ def test_allocations_dialog_shows_the_planning_warnings_after_a_save(browser):
     dlg.locator("[data-a=alNew]").first.click()
     dlg.locator("[data-a=alSave]").click()
     expect(dlg.locator(".al-warn li[data-code='%s']" % fixture("warning_w11")["code"])).to_have_count(1)
-    body = api.calls("POST", "allocations")[0][3]
+    body = api.wait_call(pg, "POST", "allocations")[3]
     assert body["user_id"] == "u1b2c3d4" and body["hours_per_week"] == 10.0 and "rate" not in body
     assert "total_hours" not in body and "supplier_id" not in body
     assert problems == []
@@ -1469,7 +1478,7 @@ def test_allocations_dialog_prefill_opens_the_form_with_the_given_values(browser
     expect(dlg.locator("#al_mode")).to_have_value("total")
     expect(dlg.locator("#al_hours")).to_have_value("26")
     dlg.locator("[data-a=alSave]").click()
-    body = api.calls("POST", "allocations")[0][3]
+    body = api.wait_call(pg, "POST", "allocations")[3]
     assert body == {
         "project_id": "a1b2c3d4",
         "start": "2026-04-06",

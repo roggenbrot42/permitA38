@@ -578,7 +578,8 @@ class ApiSim:
             assert r.status_code == 422 and r.json() == {"detail": f"An order confirmation cannot be {st_}."}, r.text
         r = self.oc_put(oc["id"], "draft")
         assert r.status_code == 409 and r.json() == {"detail": "A numbered order confirmation cannot go back to draft."}
-        assert h.delete(f"/order_confirmations/{oc['id']}").status_code == 409
+        r = h.delete(f"/order_confirmations/{oc['id']}")
+        assert r.status_code == 409
         # the PO is quoted now
         quoted = {"detail": f"The order confirmation {number} quotes this PO; cancel or delete it first."}
         r = h.post(f"/offers/{rid}/order", json=po)
@@ -594,7 +595,8 @@ class ApiSim:
         assert r.status_code == 409 and "cannot go back to not sent" in r.json()["detail"], r.text
         assert self.oc_put(oc["id"], "sent").status_code == 200
         assert self.oc_put(oc["id"], "cancelled").status_code == 200
-        assert h.delete(f"/order_confirmations/{oc['id']}").status_code == 409, "a cancelled one is kept too"
+        r = h.delete(f"/order_confirmations/{oc['id']}")
+        assert r.status_code == 409, "a cancelled one is kept too"
         # cancelled: the PO can change and a new draft may follow; a draft is deletable
         assert h.post(f"/offers/{rid}/order", json=newer).status_code == 200
         r = h.post(f"/offers/{rid}/to-order-confirmation")
@@ -603,7 +605,8 @@ class ApiSim:
         # R1.3: cancelled -> sent needs no other live confirmation and the same PO as the offer
         r = self.oc_put(oc["id"], "sent")
         assert r.status_code == 409 and r.json() == {"detail": "The order confirmation draft already exists."}, r.text
-        assert h.delete(f"/order_confirmations/{draft2}").status_code == 204
+        r = h.delete(f"/order_confirmations/{draft2}")
+        assert r.status_code == 204
         assert h.get(f"/order_confirmations/{draft2}").status_code == 404
         r = self.oc_put(oc["id"], "sent")
         assert r.status_code == 409 and r.json() == {
@@ -666,8 +669,10 @@ class ApiSim:
         assert r.status_code in (200, 201), r.text
         inv = r.json()
         assert (inv.get("po_number"), inv.get("po_date")) == (po["po_number"], po["po_date"]), inv
-        assert self.boss.http.delete(f"/invoices/{inv['id']}").status_code == 204
-        assert self.boss.http.delete(f"/entries/{entry}").status_code == 204
+        r = self.boss.http.delete(f"/invoices/{inv['id']}")
+        assert r.status_code == 204
+        r = self.boss.http.delete(f"/entries/{entry}")
+        assert r.status_code == 204
 
     # ---------------------------------------------------------------- invoice numbers and dates rise together (N, R3)
     def new_invoice_draft(self, **patch) -> dict:

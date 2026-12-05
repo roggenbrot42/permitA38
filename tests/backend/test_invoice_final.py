@@ -112,7 +112,8 @@ def test_unnumbered_invoice_is_forced_to_draft(boss_client, make):
 
 def test_final_invoice_cannot_be_deleted(boss_client, make):
     rid = make()
-    assert boss_client.delete(f"/api/invoices/{rid}").status_code == 409
+    resp = boss_client.delete(f"/api/invoices/{rid}")
+    assert resp.status_code == 409
 
 
 # ------------------------------------------------------------------ reopen

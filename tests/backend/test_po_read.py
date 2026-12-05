@@ -13,7 +13,13 @@ CUSTOMER = {"name": "Beispiel Kunde GmbH", "vat_id": "DE111222333"}
 OTHER = {"name": "Anderer Einkauf AG", "vat_id": "DE444555666"}
 
 
+FILLER = "Beispielstrasse 1, 12345 Musterstadt - Lieferung gemaess Angebot"  # keeps the text above MIN_TEXT_CHARS
+
+
 def pdf_of(rows: list[str]) -> bytes:
+    """A text PDF. Short rows are padded: below ``pdfread.MIN_TEXT_CHARS`` the worker treats a PDF as a scan and
+    needs OCR, which is not installed on the Windows CI runner (a real order has far more than 50 characters)."""
+    rows = [*rows, FILLER]
     return receipt_pdf(lines=[(t, 60, 80 + 28 * i, 11) for i, t in enumerate(rows)])
 
 
