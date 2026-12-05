@@ -32,6 +32,7 @@ from permita38.core.charts import Chart, ChartMissing, ChartName, chart_for
 from permita38.core.errors import ServiceError
 from permita38.core.repository import Repository
 from permita38.core.repository.base import Record
+from permita38.core.service.final_gate import check_no_final_invoices
 from permita38.core.service.journal import PAGE, JournalService, JournalSource, PostLine
 from permita38.core.service.locks import REASON_YEAR_CLOSE, LockService
 from permita38.core.service.tax_bookings import ProvisionKind, TaxBookingService
@@ -342,6 +343,7 @@ class YearClosingService:
             blockers = self._blockers(year, row)
             if blockers:
                 raise ServiceError(409, "; ".join(blockers))
+            check_no_final_invoices(self.store, date(year, 1, 1), date(year, 12, 31), str(year))
             kinds = [p.kind for p in confirmed_provisions]
             if len(set(kinds)) != len(kinds):
                 raise ServiceError(422, "At most one provision per kind")
@@ -375,6 +377,7 @@ class YearClosingService:
             blockers = self._blockers(year, row)
             if blockers:
                 raise ServiceError(409, "; ".join(blockers))
+            check_no_final_invoices(self.store, date(year, 1, 1), date(year, 12, 31), str(year))
             closed = self._seal(year, user)
             self.journal.ensure_year(year + 1, _user_id(user))
             return closed
