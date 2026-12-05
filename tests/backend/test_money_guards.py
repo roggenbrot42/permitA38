@@ -480,6 +480,10 @@ def _seed(c):
     ids["offer"] = off["id"]
     ok(c.post(f"/api/offers/{off['id']}/finalize"))
     ok(c.post(f"/api/offers/{off['id']}/accept"))
+    ok(c.post(f"/api/offers/{off['id']}/order", json={"po_number": "PO-1", "po_date": today.isoformat()}))
+    oc = ok(c.post(f"/api/offers/{off['id']}/to-order-confirmation"))
+    ids["order confirmation"] = oc["id"]
+    ok(c.post(f"/api/order_confirmations/{oc['id']}/finalize"))
     ids["contract"] = ok(
         c.post(
             "/api/contracts",
@@ -594,6 +598,7 @@ SWEEP_ID_SKIP = {
     "/api/attachments/{name}": "binary file",
     "/api/invoices/{rid}/pdf": "PDF",
     "/api/offers/{rid}/pdf": "PDF",
+    "/api/order_confirmations/{rid}/pdf": "PDF",
     "/api/trips/{rid}/statement.pdf": "PDF",
     "/api/vat-returns/{rid}": "skeleton (501) until the VAT service lands",
     "/api/vat-returns/{rid}/boxes/{kz}": "skeleton (501) until the VAT service lands",
@@ -623,6 +628,7 @@ SWEEP_ID_RECORD = {
     "/api/entries/": "entry",
     "/api/contracts/": "contract",
     "/api/offers/": "offer",
+    "/api/order_confirmations/": "order confirmation",
     "/api/invoices/": "invoice",
     "/api/expenses/": "expense",
     "/api/trips/": "trip",

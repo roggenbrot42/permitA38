@@ -142,7 +142,7 @@ def test_to_order_confirmation_copies_the_offer(boss_client, sent_offer, cust):
     assert (oc["title"], oc["reference"]) == ("Demo job", "REF-1")
     assert (oc["po_number"], oc["po_date"], oc["po_attachment"]) == ("PO-4711", "2026-03-01", att)
     assert (oc["service_from"], oc["service_to"]) == ("2026-03-02", "2026-03-27")
-    assert oc["lines"][0]["description"] == "Work" and oc["lines"][0]["amount"] == 1000
+    assert oc["lines"][0]["description"] == "Work" and oc["lines"][0]["amount"] == "1000.00"
     assert boss_client.get("/api/order_confirmations").json()[0]["id"] == oc["id"]
 
 
