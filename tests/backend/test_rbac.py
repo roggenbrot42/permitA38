@@ -198,11 +198,17 @@ EXPECTED: dict[tuple[str, str], tuple[str, str, bool]] = {
     ("GET", "/api/attachments/{name}"): ("attachments", "read", False),
     ("POST", "/api/invoices/from-time"): ("invoices", "write", False),
     ("POST", "/api/invoices/{rid}/finalize"): ("invoices", "write", False),
+    ("POST", "/api/invoices/{rid}/reopen"): ("settings", "write", True),
     ("GET", "/api/invoices/{rid}/pdf"): ("invoices", "read", False),
     ("POST", "/api/offers/{rid}/finalize"): ("offers", "write", False),
     ("GET", "/api/offers/{rid}/pdf"): ("offers", "read", False),
     ("POST", "/api/offers/{rid}/accept"): ("offers", "write", False),
     ("POST", "/api/offers/{rid}/to-invoice"): ("invoices", "write", False),
+    ("POST", "/api/offers/{rid}/order"): ("offers", "write", False),
+    ("POST", "/api/offers/{rid}/order/read"): ("offers", "write", False),
+    ("POST", "/api/offers/{rid}/to-order-confirmation"): ("offers", "write", False),
+    ("POST", "/api/order_confirmations/{rid}/finalize"): ("offers", "write", False),
+    ("GET", "/api/order_confirmations/{rid}/pdf"): ("offers", "read", False),
     ("POST", "/api/customers/lookup-impressum"): ("customers", "write", False),
     ("GET", "/api/customers"): ("customers", "read", False),
     ("POST", "/api/customers"): ("customers", "write", False),
@@ -226,6 +232,7 @@ EXPECTED: dict[tuple[str, str], tuple[str, str, bool]] = {
     ("PUT", "/api/entries/{rid}"): ("time", "write", False),
     ("DELETE", "/api/entries/{rid}"): ("time", "write", False),
     ("GET", "/api/contracts"): ("contracts", "read", False),
+    ("GET", "/api/contracts/closing"): ("contracts", "read", False),
     ("POST", "/api/contracts"): ("contracts", "write", False),
     ("GET", "/api/contracts/{rid}"): ("contracts", "read", False),
     ("PUT", "/api/contracts/{rid}"): ("contracts", "write", False),
@@ -240,6 +247,11 @@ EXPECTED: dict[tuple[str, str], tuple[str, str, bool]] = {
     ("GET", "/api/offers/{rid}"): ("offers", "read", False),
     ("PUT", "/api/offers/{rid}"): ("offers", "write", False),
     ("DELETE", "/api/offers/{rid}"): ("offers", "write", False),
+    ("GET", "/api/order_confirmations"): ("offers", "read", False),
+    ("POST", "/api/order_confirmations"): ("offers", "write", False),
+    ("GET", "/api/order_confirmations/{rid}"): ("offers", "read", False),
+    ("PUT", "/api/order_confirmations/{rid}"): ("offers", "write", False),
+    ("DELETE", "/api/order_confirmations/{rid}"): ("offers", "write", False),
     ("GET", "/api/invoices"): ("invoices", "read", False),
     ("POST", "/api/invoices"): ("invoices", "write", False),
     ("GET", "/api/invoices/{rid}"): ("invoices", "read", False),
@@ -324,6 +336,12 @@ def test_declared_rights_equal_the_hand_written_table(app):
                     areas = sorted(areas + ["customers"])
                 assert sorted(reqs) == [(a, op, False) for a in areas], (method, path, reqs)
                 reqs = [("invoices", op, False)]
+            if path == "/api/contracts/closing":  # the closing figures need the contracts AND the invoices right
+                assert sorted(reqs) == [("contracts", "read", False), ("invoices", "read", False)], reqs
+                reqs = [("contracts", "read", False)]
+            if path == "/api/offers/{rid}/order/read":  # reading the PO needs offers write AND attachments read
+                assert sorted(reqs) == [("attachments", "read", False), ("offers", "write", False)], reqs
+                reqs = [("offers", "write", False)]
             assert len(reqs) == 1, (method, path, reqs)
             actual[(method, path)] = reqs[0]
     assert actual == EXPECTED
@@ -365,6 +383,7 @@ def test_every_route_is_denied_exactly_where_the_matrix_says(app, clients):
 # Hand-written: the routes an API token can never use (credentials, two-factor, user administration, token management,
 # settings writes, numbering/import/calendar writes). Everything else under /api/auth is either public or `me`.
 SESSION_ONLY = {
+    ("POST", "/api/invoices/{rid}/reopen"),
     ("GET", "/api/settings/personal-tax"),
     ("PUT", "/api/settings/personal-tax"),
     ("GET", "/api/settings/work-limits"),
@@ -666,6 +685,17 @@ def test_migration_renames_member_to_employee_and_keeps_boss(tmp_path):
             # the incoming_offers and trips tables (and their indexes) were dropped above already
             ' DROP INDEX IF EXISTS "idx_incoming_offers_project"; DROP INDEX IF EXISTS "idx_trips_project";'
             ' DROP INDEX "idx_timers_project";'
+        )
+    if "order_confirmations" in [m.name for m in chain[chain.index(roles_mig) + 1 :]]:
+        raw.executescript(
+            'DROP TABLE "order_confirmations";'
+            + "".join(
+                f'ALTER TABLE "{t}" DROP COLUMN "{c}";'
+                for t in ("offers", "invoices")
+                for c in ("po_number", "po_date", "po_attachment")
+            )
+            + 'ALTER TABLE "templates" DROP COLUMN "intro_order_confirmation";'
+            ' ALTER TABLE "templates" DROP COLUMN "outro_order_confirmation";'
         )
     raw.commit()
     raw.close()

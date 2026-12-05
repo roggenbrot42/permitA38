@@ -4,12 +4,12 @@ permitA38 numbers offers and invoices with one counter per document type and per
 document is **finalized** (not when it is drafted), in the same transaction that saves the document, so a failed
 finalize does not use up a number.
 
-Settings → Numbering (or the API below) shows the next number and lets you change it.
+The next number is shown on the Settings page in the card "Document numbering" (with a link to the numbering page where you change it) and in the banner of every draft; the API below does the same.
 
 ## Legal note
 
 Invoice numbers must be unique and sequential (§ 14 UStG in Germany). Gaps have to be explained. permitA38 never
-skips numbers on its own and does not let you delete a numbered invoice (cancel it instead; it keeps its number).
+skips numbers on its own and does not let you delete a numbered invoice (cancel it instead; it keeps its number). Finalizing an invoice gives it its number and the status *not sent*: it stays editable and is not counted as outstanding until you press *Mark as sent*. If an invoice was marked sent or cancelled but never reached the customer, the boss can take it back with *Back to not sent…* (`POST /api/invoices/{id}/reopen`, signed-in session only, a reason is required). The number stays, and every reopen is recorded in the numbering history with its reason. Use it only when the invoice never left your hands, and ask your tax advisor.
 Before you change a number mid-year, talk to your tax advisor.
 
 The database itself refuses a second invoice with the same number, and a second offer with the same number (the check
@@ -70,9 +70,10 @@ All routes are for the boss only.
 | `POST /api/numbering/check` | dry run of a change: warnings and the resulting preview |
 | `PUT /api/numbering` | apply a change: `pattern`, `reset`, `next` (a number), `reason`, `confirm` |
 | `GET /api/numbering/log?type=invoice` | audit trail of every change |
+| `POST /api/invoices/{id}/reopen` | take a sent or cancelled invoice back to *not sent* (boss, session only, `reason` required; logged) |
 
 `PUT /api/settings` refuses to change the numbering settings (pattern, reset, shared sequence) with a 400 that
-points here, so every change goes through the checks. The web page is Settings → Numbering (`#/numbering`).
+points here, so every change goes through the checks. The web page is `#/numbering`, reached from the Settings card "Document numbering".
 
 `PUT /api/numbering` returns **409** with the warnings when a change is risky and `confirm` is not `true`. Nothing
 is written in that case.

@@ -5,11 +5,69 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.4.0-alpha.9] - 2026-11-30
+
+The sales process from offer to fulfilled contract: the customer's order (PO) is stored and read from its PDF, a
+numbered order confirmation is sent, and a contract shows when it is ready to close. Invoices are finalized as *not
+sent* and move along with step buttons; their numbers and dates must rise together. Adds the migration
+`0019-order_confirmations`.
+
+**Upgrade note:** once an alpha.9 data folder holds finalized ("not sent") invoices, alpha.8 counts them as revenue
+and cannot save them; the order confirmation work adds a database migration, after which alpha.8 cannot open the
+data folder at all. Back up before upgrading and do not go back to alpha.8.
+
+### Added
+- **Customer order (PO)** (#220): *Record order (PO)…* on a sent offer stores the customer's PO number, date and file
+  and marks the offer accepted. The PO PDF or photo is read locally and the number and date are filled in for you to
+  check (with a warning when the total or the customer does not match the offer). Invoices from the offer carry the PO
+  number and print it.
+- **Order confirmation** (#220): a separate numbered document (`AB-2026-0001`, own counter) created from the offer,
+  quoting the customer's PO and our offer; draft → finalize → *Mark as sent*, cancel keeps the number. New list under
+  Sales and a numbering card for it.
+- **Contract fulfilled** (#220): a contract that is fully invoiced and whose invoices are all paid shows *Ready to
+  close*; *Mark fulfilled* closes it (the app never closes it on its own). Accepting an offer links it to the project;
+  a second contract for the same offer is refused. A progress strip on the offer shows Offer → PO → Order confirmation
+  → Contract → Invoices → Paid → Fulfilled.
+- **Step buttons**: invoices and order confirmations move with *Back* / *Next* buttons (*Mark as sent*, *Mark as paid*
+  with the payment date, *Mark unpaid*, *Back to not sent…*) and a separate *Cancel*, instead of the status menu.
+- **Warnings for unsent invoices**: an invoice that is still *not sent* after its VAT month ended (or after the year
+  end) is flagged on the invoice list, the Money page and in the editor, and by `permita38 check-db`. Send or cancel
+  it before the VAT return or the year-end closing.
+- **Invoice a project** (#218): the Projects overview and the project page have an *Invoice* button for a customer
+  project with unbilled time; it creates a draft invoice from that project's unbilled, billable time.
+
 ### Fixed
+- **Finalize no longer means "sent"** (#214): a finalized invoice gets its number and the status *not sent*. It stays
+  editable and is not counted as outstanding, overdue, revenue or VAT until you press *Mark as sent*. The boss can take
+  an invoice that was marked sent or cancelled but never reached the customer back with *Back to not sent…* (reason
+  required, recorded in the numbering history; signed-in session only). Offers are unchanged.
+- **Cancelled invoices say so** (#215): the PDF of a cancelled invoice shows *STORNIERT* / *CANCELLED* and "This invoice
+  was cancelled." under the title, and the amount is struck through in the invoice list.
+- **Logo alignment** (#213): a fully transparent border around a PNG logo is cropped when the PDF is made, and the logo
+  is right-aligned with the page margin. Logos that are already stored are fixed without uploading them again.
+- **Invoice numbers and dates rise together**: within a number series a later number can never carry an earlier
+  invoice date. Finalizing a back-dated draft offers to move its date; date edits that would break the order, or move a
+  number out of its year or month, are refused. `permita38 check-db` reports existing out-of-order pairs as warnings.
+- Saving an invoice or offer without a status keeps its status (it used to fall back to draft).
+
+## [0.4.0-alpha.8] - 2026-11-27
+
+Bugfix release for alpha.7: company logos on documents, editing custom document templates, and finding the numbering
+settings. No database migration: alpha.7 and alpha.8 open the same data folder.
+
+### Fixed
+- **Custom document templates** (#206): custom templates looked built-in on the settings page, so *Copy & customise*
+  created yet another copy and the dialog had no *Delete*. They can be edited in place and deleted again.
+- **Numbering settings** (#207): Settings has a *Document numbering* card (boss only) with the next invoice and offer
+  number, the pattern and *Change numbering…*; the draft editor's banner names the next number with a link to change it.
 - **Company logo on documents** (#202): a PNG logo was silently left off offers and invoices, and greyscale or CMYK
   JPEGs printed as garbage. PNG, SVG, JPEG, WebP and GIF logos are accepted; transparency is kept in the PDF. The
   browser turns the chosen file into a print-sized PNG (SVG is rasterised at about 500 dpi), and Settings → Bank and
   logo shows the stored logo, a preview of a newly chosen one, and a *Remove logo* button.
+
+### Changed
+- Dependency updates in the container image: FastAPI 0.162.2, pydantic 2.14.3, click 8.5.1, pypdfium2 5.15.0,
+  typing-inspection 0.4.5.
 
 ## [0.4.0-alpha.7] - 2026-11-24
 
@@ -503,7 +561,9 @@ limitations and what is planned for the next alphas. Not for production bookkeep
 ## [0.1.0]
 - Initial version as *Timely*: time tracking, weekly goal, forecast, offers, invoices, expenses, tax estimates.
 
-[Unreleased]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.7...HEAD
+[Unreleased]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.9...HEAD
+[0.4.0-alpha.9]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.8...v0.4.0-alpha.9
+[0.4.0-alpha.8]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.7...v0.4.0-alpha.8
 [0.4.0-alpha.7]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.6...v0.4.0-alpha.7
 [0.4.0-alpha.6]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.5...v0.4.0-alpha.6
 [0.4.0-alpha.5]: https://github.com/roggenbrot42/permitA38/compare/v0.4.0-alpha.4...v0.4.0-alpha.5

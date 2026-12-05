@@ -115,7 +115,10 @@ def test_png_logo_stays_transparent_and_is_previewed(page, srv):
     ).json()
     pdf = httpx.get(srv.base + f"/api/invoices/{inv['id']}/pdf", headers=h)
     assert pdf.status_code == 200
-    assert b"/SMask" in pdf.content  # needs pdf.png
+    # the fully transparent right half is cropped (alpha.9, #213): the PDF embeds the opaque 20x20 left half,
+    # which needs no soft mask any more
+    assert b"/Width 20 /Height 20" in pdf.content  # needs pdf.png
+    assert b"/SMask" not in pdf.content
 
 
 def test_svg_logo_becomes_a_transparent_png(page, srv):

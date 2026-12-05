@@ -240,7 +240,7 @@ def test_start_number_change_with_warnings_needs_confirmation(store):
     # going backwards is risky
     risky = numbering.update("invoice", next_number=1000)
     assert risky["applied"] is False
-    assert [w["code"] for w in risky["warnings"]] == ["backwards"]
+    assert [w["code"] for w in risky["warnings"]] == ["backwards", "date_order"]
     assert numbering.preview("invoice", 1) == ["RE-2026-1044"]
     # a gap is risky too
     assert numbering.check("invoice", next_number=2000)["warnings"][0]["code"] == "gap"

@@ -20,8 +20,9 @@ def old_db(tmp_path, monkeypatch):
     """A database at the previous head (this migration removed from a copy of the real chain) with the rows of E8."""
     root = real_chain_copy(tmp_path)
     for d in DIALECT_NAMES:
-        for f in (root / d).glob(f"*-{NAME}.sql"):
-            f.unlink()
+        for f in (root / d).glob("*.sql"):
+            if int(f.name[:4]) >= 18:  # this migration and every later one (0019 requires it)
+                f.unlink()
     data = tmp_path / "data"
     with monkeypatch.context() as m:
         use_chain(m, root)
@@ -112,8 +113,9 @@ def test_an_offer_or_invoice_makes_a_project_a_customer_project(tmp_path, monkey
     """An offer or an invoice that refers to a project also makes it a customer project (an offer alone, too)."""
     root = real_chain_copy(tmp_path)
     for d in DIALECT_NAMES:
-        for f in (root / d).glob(f"*-{NAME}.sql"):
-            f.unlink()
+        for f in (root / d).glob("*.sql"):
+            if int(f.name[:4]) >= 18:  # this migration and every later one (0019 requires it)
+                f.unlink()
     data = tmp_path / "data"
     with monkeypatch.context() as m:
         use_chain(m, root)

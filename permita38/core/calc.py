@@ -359,7 +359,7 @@ def finance(store, year, today=None):
     months: list[dict[str, Any]] = [dict(month=m, **{k: ZERO for k in _MONEY_KEYS}) for m in range(1, 13)]
     open_receivables = ZERO
     for inv in store.list("invoices"):
-        if inv.get("status") in ("draft", "cancelled"):
+        if inv.get("status") in ("draft", "final", "cancelled"):
             continue
         t = doc_totals(dict(inv), s)
         when = d(inv.get("date")) if accrual else d(inv.get("paid_date"))
