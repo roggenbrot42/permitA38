@@ -171,3 +171,18 @@ and `0023-year_closing_hash`, so the ordinals stay unique. Their ids stay. Tests
    as decimal strings; the lock preview may return the gate 409 (accepted); the ZM gate blocks on every unsent
    invoice in the quarter (conservative, accepted); a date edit into an already locked month is refused only at
    Mark as sent (accepted, section 3).
+
+### Adviser questions from the logic review (to add to `docs/tax-adviser-review.md` as TA-52..55 when this spec
+merges into the release; TA-51 is main's reopen question)
+
+* **TA-52** Before the books start in the app, may an invoice that was already sent be reopened, changed and sent
+  again under the same number, or must it be corrected with a credit note (§ 14c UStG, § 31 UStDV)? (The app allows
+  it only before the initialisation, without payments or credit notes.)
+* **TA-53** A legacy cancellation recorded without a cancel date: is the reversal declared in the period of the
+  original performance (the app's choice, section 8 item 6) or in the period of the invoice or cancellation date?
+  What applies to an invoice that was numbered but never sent?
+* **TA-54** Soll taxation, an invoice written after its performance month was filed: amended return for the
+  performance month, or declared in the current period? (The app refuses Mark as sent into a locked month and gates
+  on the performance date, section 8 item 5.)
+* **TA-55** An invoice dated before the books start in the app but sent afterwards: is its VAT always declared in the
+  earlier period outside the app? (The app posts only the pre-start baseline and warns, section 8 item 4.)
