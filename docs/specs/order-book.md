@@ -1,7 +1,7 @@
 # Specification draft: order book (Auftragsbuch)
 
-Status: draft by the architect (Opus), 2026-12-05, from the maintainer's request "order confirmations can go into an
-order book". To be decided by the maintainer: scope and release (section 5).
+Status: decided 2026-12-05. Maintainer: after the VAT release (0.5.0-alpha.2); net amounts; order confirmations
+without a contract are included and attributed through their offer.
 
 ## 1. Idea
 
@@ -41,9 +41,8 @@ Money is computed in Python with `core/money.py` and returned as decimal strings
 * No journal entries, and no statistical accounts in the SKR charts.
 * No automatic closing of contracts. alpha.9's suggestion stays.
 
-## 5. Open for the maintainer
+## 5. Decisions (maintainer, 2026-12-05)
 
-* **Release:** after 0.5.0-alpha.1 (proposal: 0.5.0-alpha.2), so the VAT release is not delayed. Or in 0.5.0-alpha.1?
-* **Basis:** net only, or also gross?
-* **Content:** should order confirmations without a contract (an offer only) appear? Proposal: yes, attributed through
-  the offer.
+* Release: after 0.5.0-alpha.1, as 0.5.0-alpha.2.
+* Net amounts only.
+* Order confirmations without a contract are included and attributed through their offer.
