@@ -14,6 +14,7 @@ from permita38.core.settings import accounting_start, effective_settings
 
 from . import invoice_state
 from .numbering import NumberingService
+from .opening_items import OpeningItemService
 from .payments import PaymentService, gross_cents_of
 from .planner.service import PlannerService
 from .postings import IssuePostingService, build_snapshot
@@ -75,6 +76,22 @@ def _same_frozen(key: str, new: Any, old: Any) -> bool:
     return bool(_canon(new) == _canon(old))
 
 
+def _check_issuable(doc: Mapping[str, Any]) -> None:
+    """The preconditions of finalize and of Mark as sent (alpha9-merge.md 8.3): a customer and at least one line."""
+    if not doc.get("customer_id"):
+        raise ServiceError(400, "Choose a customer first")
+    if not doc.get("lines"):
+        raise ServiceError(400, "Add at least one line")
+
+
+def _check_paid_date(paid_on: str, invoice_date: Any) -> None:
+    """The payment date of a ``paid`` status change: not before the invoice date, not in the future (422)."""
+    if paid_on < str(invoice_date or "")[:10]:
+        raise ServiceError(422, "The payment date cannot be before the invoice date")
+    if paid_on > date.today().isoformat():
+        raise ServiceError(422, "The payment date cannot be in the future")
+
+
 def _user_id(user: Mapping[str, Any] | None) -> str:
     return str((user or {}).get("id") or "system")
 
@@ -111,10 +128,7 @@ class SalesService:
         with self.store.transaction():
             doc = self._get(coll, rid)
             st = self.settings()
-            if not doc.get("customer_id"):
-                raise ServiceError(400, "Choose a customer first")
-            if not doc.get("lines"):
-                raise ServiceError(400, "Add at least one line")
+            _check_issuable(doc)
             base = calc.d(doc.get("date")) or date.today()
             if not doc.get("date"):
                 doc["date"] = base.isoformat()  # the date it posts with is stored with it
@@ -145,6 +159,9 @@ class SalesService:
             doc["issued"] = build_snapshot(self.store, {**doc, "date": base.isoformat()}, st, base)
         doc = self.store.save("invoices", doc)
         self.postings.post_issue({**doc, "date": base.isoformat()}, user)
+        if start is not None and base < start and not doc.get("credit_kind"):
+            # sent after the initialisation, dated before it: the pre-start baseline now (accounting.md 16)
+            OpeningItemService(self.store, self.postings.journal).sync_invoice({**doc, "date": base.isoformat()}, user)
         return doc
 
     def _issue_from_final(self, me: dict, rid: str, data: dict, sent: set[str]) -> dict:
@@ -159,14 +176,12 @@ class SalesService:
             if want_paid:
                 given = data.get("paid_date") if "paid_date" in sent else None
                 paid_on = str(given)[:10] if given else paid_on
-                if paid_on < str(data.get("date") or old.get("date") or "")[:10]:
-                    raise ServiceError(422, "The payment date cannot be before the invoice date")
-                if paid_on > date.today().isoformat():
-                    raise ServiceError(422, "The payment date cannot be in the future")
+                _check_paid_date(paid_on, data.get("date") or old.get("date"))
             body = {k: v for k, v in data.items() if k != "paid_date"}
             body["status"] = "final"  # the edits go through the normal write rules first
             self.records.update_stored(me, "invoices", rid, body)
             doc = self._get("invoices", rid)
+            _check_issuable(doc)  # the edits above may have emptied it
             doc["status"] = "sent"
             self._issue(doc, me)
             if want_paid:
@@ -317,10 +332,7 @@ class SalesService:
             if d0.open_cents <= 0:
                 return None
             paid_on = str(paid_date)[:10] if paid_date else date.today().isoformat()
-            if paid_on < str(old.get("date") or "")[:10]:
-                raise ServiceError(422, "The payment date cannot be before the invoice date")
-            if paid_on > date.today().isoformat():
-                raise ServiceError(422, "The payment date cannot be in the future")
+            _check_paid_date(paid_on, old.get("date"))
             return "pay"
         if req in _LABELS:
             if d0.status == "paid":
@@ -337,6 +349,8 @@ class SalesService:
         with self.store.transaction():
             doc = self._get("invoices", rid)
             status = doc.get("status") or "draft"
+            if doc.get("kind") == "credit_note" or doc.get("credit_kind"):
+                raise ServiceError(409, "A credit note cannot be reopened.")
             if doc.get("imported") or doc.get("original_pdf"):
                 raise ServiceError(409, "An imported invoice is the original record and cannot be reopened.")
             if status == "paid":
@@ -345,7 +359,9 @@ class SalesService:
                 raise ServiceError(409, "The invoice is not sent yet.")
             if status not in ("sent", "cancelled") or not doc.get("number"):
                 raise ServiceError(409, "Only a sent or cancelled invoice can be reopened.")
-            if self.postings.journal.get_by_event_key(f"issue:{rid}") is not None:
+            if (
+                accounting_start(self.store.settings()) is not None and invoice_state.is_issued(doc)
+            ) or self.postings.journal.get_by_event_key(f"issue:{rid}") is not None:
                 raise ServiceError(409, POSTED_MESSAGE)
             if self.store.find("payments", document_id=rid) or self.store.find("invoices", corrects_id=rid):
                 raise ServiceError(409, "The invoice has payments or credit notes; reverse them first.")

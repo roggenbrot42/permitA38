@@ -317,13 +317,13 @@ def test_legacy_unnumbered_non_draft_keeps_its_status(app, boss_client, make, ol
     doc = store.get("invoices", rid)
     doc["status"] = old
     store.save("invoices", doc)
-    if old == "cancelled":
-        assert _set(boss_client, rid, old)["status"] == old
-        assert _set(boss_client, rid, "draft")["status"] == old  # not forced to draft
-    else:  # a legacy sent/paid invoice counts as issued and is frozen (alpha9-merge.md 1)
-        assert _set(boss_client, rid, old)["status"] == old  # unchanged status: no-op
-        r = _put_status(boss_client, rid, "draft")
-        assert r.status_code == 409 and r.json()["detail"] == ISSUED_MSG
+    # a legacy sent/paid/cancelled (no marker) invoice counts as issued and is frozen (alpha9-merge.md 1, 8.1)
+    assert _set(boss_client, rid, old)["status"] == old  # unchanged status: no-op
+    r = _put_status(boss_client, rid, "draft")
+    assert r.status_code == 409 and r.json()["detail"] == ISSUED_MSG
+    if old == "cancelled":  # and PUT to sent is refused like any issued invoice
+        r = _put_status(boss_client, rid, "sent")
+        assert r.status_code == 409
 
 
 def test_date_change_outside_the_period_of_the_number_is_refused(boss_client, make):

@@ -58,12 +58,15 @@ NOT_SENT_MESSAGE = "The invoice is not sent yet. Mark it as sent first."
 
 
 def is_issued(inv: Mapping[str, Any]) -> bool:
-    """Whether the invoice is issued (docs/specs/alpha9-merge.md 1): it has its ``issued`` snapshot (a credit note
-    carries its own). A legacy ``sent`` or ``paid`` invoice without a snapshot (the snapshot is written lazily or by
-    the accounting initialisation) counts as issued; ``draft``, ``final`` and ``cancelled`` without one do not."""
+    """Whether the invoice is issued (docs/specs/alpha9-merge.md 1, 8.1): it has its ``issued`` snapshot (a credit note
+    counts by its own), or it has none and is legacy data: status ``sent``, ``paid`` or ``cancelled`` without the
+    ``cancelled_unsent`` marker. ``draft`` and ``final`` without a snapshot are not issued."""
     if isinstance(inv.get("issued"), Mapping):
         return True
-    return inv.get("status") in ("sent", "paid") and inv.get("kind") != "credit_note"
+    if inv.get("kind") == "credit_note":
+        return False
+    status = inv.get("status")
+    return status in ("sent", "paid") or (status == "cancelled" and not inv.get("cancelled_unsent"))
 
 
 def cents_str(cents: int) -> str:
