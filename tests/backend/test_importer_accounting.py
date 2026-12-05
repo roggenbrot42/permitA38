@@ -72,11 +72,24 @@ def test_before_initialisation_paid_stays_virtual_and_undo_removes_the_invoice(r
     assert repo.list("invoices") == []
 
 
-def test_invoice_dated_before_the_start_gets_a_snapshot_but_no_entry(repo, svc):
+def test_invoice_imported_before_the_start_gets_a_snapshot_and_a_baseline_but_no_issue_entry(repo, svc):
     init(repo, start="2026-03-01")
     run(svc, HEAD + ROWS)
+    inv = by_number(repo)
     assert all(i["issued"] for i in repo.list("invoices"))
-    assert keys(repo) == []
+    assert not [k for k in keys(repo) if k.startswith("issue:")]
+    entries = {e.event_key: e for e in JournalService(repo).entries(2026)}
+    a1 = entries[f"open:2026:invoice:{inv['A-1']['id']}"]
+    assert [ln.amount for ln in a1.lines] == [119, -119]  # receivable line = the invoice gross 100 + 19
+
+
+def test_invoice_imported_as_paid_before_the_start_gets_no_baseline(repo, svc):
+    init(repo, start="2026-03-01")
+    run(svc, HEAD + ROWS)
+    a2 = by_number(repo)["A-2"]
+    assert a2["issued"] and a2["status"] == "paid" and a2["paid_date"][:10] == "2026-02-20"
+    assert [k for k in keys(repo) if a2["id"] in k] == []
+    assert repo.list("payments") == []
 
 
 def test_row_in_a_locked_month_is_refused_and_the_batch_writes_nothing(repo, svc):
