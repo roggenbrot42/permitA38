@@ -1,0 +1,229 @@
+# Fix release 0.4.0-alpha.9: logo alignment, "not sent yet" invoices, cancelled stamp
+
+Status: decided (architect, 2026-11-30), maintainer answers of 2026-11-30 included. Review tier: **Full** (PNG parsing of
+outside input, invoice status = money figures). Code and test passes on Sonnet, the logic pass on Opus.
+No database migration: alpha.8 and alpha.9 open the same data folder.
+
+## Maintainer reports (alpha.8)
+
+1. **Logo.** The stored logo has a transparent strip on its right side, so it prints bigger than the visible logo and is
+   not flush with the right margin.
+2. **Finalize sets "sent".** Finalizing an invoice marks it *sent*. The maintainer wants to decide when it is sent; as
+   long as it is not sent it must stay editable. An unsent invoice is not outstanding or overdue.
+3. **Cancelled invoices are silent.** A cancelled invoice keeps its number (correct), but neither the PDF nor the list
+   says that it was cancelled. The maintainer also wants a way back from an invoice that was cancelled (or marked
+   sent) although it never left their hands.
+
+## A. Logo (`permita38/core/pdf.py`, `permita38/core/documents.py`)
+
+### A1. Crop the fully transparent border of a PNG
+
+- In `_png_decode`, after `colour` and `alpha` are computed and **before** they are compressed, crop rows and columns
+  in which **every** alpha byte is `0` from all four sides.
+  - Only alpha `0` counts as empty. Partly transparent pixels (1..254) are content. White or coloured opaque pixels
+    are never cropped, and JPEG is never cropped.
+  - Bytes per pixel in `colour`: `1` for `/DeviceGray` and indexed, `3` for `/DeviceRGB`. Crop `colour` and `alpha`
+    with the same box. The returned `w`/`h` are the cropped size.
+  - **Fully transparent image** (every alpha 0): do not crop (keep the original size), so `w`/`h` are never 0.
+  - After the crop, recompute whether an SMask is needed: `smask` stays `None` when every remaining alpha byte is 255.
+  - No alpha (`alpha is None`): nothing changes.
+- The PNG cache already stores the decoded record, so the crop runs once per logo. It applies to logos that are
+  already stored: **no re-upload** is needed.
+- Cost: linear in the pixel count. The existing `_PNG_MAX_PIXELS` cap still applies before decoding.
+
+### A2. Right-align the logo in its box
+
+- `Pdf._place(rec, x, y, max_w, max_h, align="l")`: with `align="r"` the image's right edge is at `x + max_w`
+  (`left = x + max_w - rec["w"] * k`). `"l"` stays the default, so every other caller is unchanged.
+- `Pdf.jpeg`, `Pdf.png` and `Pdf.image` take the same keyword `align="l"` and pass it through.
+- `documents.py` `header()`: `pdf.image(..., right - 45 * MM, 18 * MM, 45 * MM, 18 * MM, align="r")`. The box stays
+  45×18 mm, and the top edge stays at 18 mm.
+
+### A3. Not in scope
+
+- No browser-side trim. The settings preview may still show the transparent strip on the checkerboard. Only the PDF
+  matters.
+- No size setting.
+
+### A4. Tests (`tests/backend/test_pdf_logo.py`)
+
+Hand-built PNGs with a known content box are the oracle. For each case, assert the `/Width` and `/Height` of the image
+XObject, and whether an `/SMask` is present:
+
+- RGBA 10×6 with an opaque 4×2 block at (x=2, y=1) and alpha 0 elsewhere → 4×2, no SMask.
+- The same block with one pixel at alpha 128 → 4×2, with an SMask.
+- Gray+alpha (ctype 4) with a transparent right half → left half only.
+- Indexed + `tRNS` (palette entry 0 transparent) with a transparent strip on the right.
+- RGB with a colour key (`tRNS`) with a transparent strip on the right.
+- Fully transparent RGBA → original size, with an SMask.
+- Opaque RGB (no alpha) → unchanged.
+- `align="r"`: the `cm` operator of a 100×50 image in a 200×50 box at x=10 starts its translation at x=110 (k=1).
+  The default `align` keeps x=10.
+
+## B. Invoice status "final" (finalized, not sent yet)
+
+### B1. States and transitions (invoices only; offers are unchanged)
+
+| Status | Meaning | Number | Editable |
+|---|---|---|---|
+| `draft` | not finalized | none | yes |
+| `final` | **new:** finalized, not sent yet | yes | yes (the number is fixed) |
+| `sent` | sent to the customer | yes | correction only (the existing banner) |
+| `paid` | paid | yes | correction only |
+| `cancelled` | cancelled | yes | correction only |
+
+The server enforces these rules in `RecordService.prepare_document` (PUT) and in `SalesService`.
+
+- **Finalize** (`POST /api/invoices/{id}/finalize`): the number is assigned as today, and the status goes `draft` →
+  `final` (no longer `sent`). Offers still go to `sent`: `finalize()` branches on `coll`. Due date and
+  `valid_until` are set as today.
+- **PUT** an invoice with a number (`old` has a number):
+  - `final` → `final`, `sent`, `paid` or `cancelled`: allowed. "Mark as sent" is a PUT with `status: "sent"`.
+  - `sent` / `paid` / `cancelled` → any of `sent`, `paid`, `cancelled`: allowed, as today.
+  - → `final` from any status other than `final`: **409** `Use "Back to not sent" (POST /api/invoices/{id}/reopen).`
+  - → `draft`: **409** `A numbered invoice cannot go back to draft.`
+  - A PUT without `status` keeps the old status, as today.
+- **PUT** an invoice without a number: the status is forced to `draft` (this exists already).
+- **Reopen** (new route): `POST /api/invoices/{id}/reopen`, body `ReopenIn {reason: str}`, stripped, 1..500 characters.
+  - **Boss only.** Use the same rights check the `PUT /api/numbering` route uses. Other roles and API tokens without
+    that right get 403.
+  - Allowed from `sent` and `cancelled`.
+    - From `paid`: 409 `Reverse the payment first: set the status to sent.`
+    - From `final`: 409 `The invoice is not sent yet.`
+    - From `draft`: 409.
+  - An imported invoice (has `original_pdf` or another `_IMPORT_FIELDS` marker that identifies an imported
+    original): 409 `An imported invoice is the original record and cannot be reopened.`
+  - Effect, in one transaction:
+    - status becomes `final`; the number, the date and every other field are unchanged;
+    - one `numbering_log` row: `doc_type="invoices"`, `action="reopen"`,
+      `before={"number": n, "status": old_status}`, `after={"status": "final"}`, `warnings=[]`, `reason=reason`.
+  - Response: the invoice (`DocumentResult`, as finalize).
+- **Delete**: a numbered invoice still cannot be deleted, including `final`. Its number is taken, so it is cancelled
+  instead.
+
+### B2. Where `final` counts
+
+`final` is **not issued yet**. For money it is treated like `draft`; for numbers and billed time it is treated like an
+issued invoice.
+
+| Site | Rule for `final` |
+|---|---|
+| `calc.py` yearly figures (`status in ("draft", "cancelled")` skip, line ~362), and through it revenue, VAT and open receivables | skipped, like `draft` |
+| `procurement.py` revenue by project (line ~937) | skipped, like `draft` |
+| Any other revenue, VAT, receivable, outstanding or overdue sum over invoices (the implementer greps every `status` comparison on invoices: `tax.py`, `sanity_rules.py`, `sanity.py`, `mcp`, `finance`, dashboards) | skipped, like `draft` |
+| `planner/load.py` `NOT_INVOICED` (hours already invoiced) | counted as invoiced (unchanged tuple) |
+| Time entries billed into the invoice (`invoice_id`) | stay billed (unchanged) |
+| `integrity.py` `_FINAL_INVOICE` and numbering checks | a numbered status: add `"final"` |
+| `numbering.py` | unchanged (numbers are what count) |
+| Importer `ALLOWED_STATUS` | unchanged: an import never creates `final` |
+
+`models.py`: `DOC_STATUS` gets `"final"`. There are no new fields. Regenerate `api/openapi.json`.
+
+### B3. Web (`web/app2.js`, `web/app.js`, `web/style.css`)
+
+- **Status pill**: `final` → text `not sent`, class `warn`. The overdue colouring stays tied to `sent`.
+- **Editor of a `final` invoice**:
+  - no "locked" banner;
+  - an info banner: `Finalized as <number>, not sent yet. You can still change it. Press Mark as sent once you have sent it.`;
+  - a primary button **Mark as sent** (`data-a="docMarkSent"`): saves pending edits, then PUTs `status: "sent"`;
+  - *Save* stays enabled;
+  - the status select offers `Paid` and `Cancelled`.
+- **Editor of a `sent` or `cancelled` invoice**, boss only: a button **Back to not sent…** (`data-a="docReopen"`).
+  - It opens a `prompt()` with the text `Only if this invoice never left your hands. Reason (kept in the numbering history):`.
+  - An empty or cancelled prompt does nothing. Otherwise it POSTs `reopen` and re-renders.
+- **Status select**: `sent` gets the label `Sent`. `final` is never offered in the select; it is reached only by
+  finalize or reopen.
+- **Finalize toast**: `Finalized as <number> – not sent yet`.
+- **Lists and KPIs**: *Outstanding*, *Overdue* and the customer's open amount already filter on `sent`. Check that
+  `final` stays out of them and of the dashboard (`app.js` ~385).
+  - The invoice list shows `final` rows with their pill.
+  - A `cancelled` row has its amount struck through (class `cancelled-row`, `text-decoration: line-through` on the
+    amount cell).
+- The numbering page's history table shows `reopen` rows as they come (action, before/after, reason).
+
+### B4. Cancelled stamp on the PDF (`documents.py`)
+
+- When `doc["status"] == "cancelled"` (key on the status only, so it keeps working once 0.5 derives `cancelled`), the
+  first page shows, under the document title:
+  - in bold, red `#b91c1c`, 14 pt, `L["cancelled_stamp"]` (`STORNIERT` / `CANCELLED`);
+  - on the next line, 9 pt, the same red, `L["cancelled_note"]` (`Diese Rechnung wurde storniert.` /
+    `This invoice was cancelled.`).
+  - The lines after them move down by the space this takes. Nothing is printed on later pages.
+- Add the keys to both `LABELS` entries.
+- Imported invoices with `original_pdf` are served as the stored original and get **no** stamp. That is intended: the
+  original is the legal record.
+
+### B5. Tests
+
+- **Backend** (`tests/backend/test_invoice_final.py`, new):
+  - finalize → `final` (offer → `sent`);
+  - every allowed and refused transition of B1 with its exact status code;
+  - reopen: rights (boss 200; accountant, employee and token 403), reason bounds, refused from `paid`, `final`,
+    `draft` and imported, the `numbering_log` row;
+  - `final` is excluded from the yearly figures and open receivables, with a hand-computed oracle: one `sent`
+    1,190.00 + one `final` 595.00 → receivables 1,190.00;
+  - a `final` invoice keeps its billed time entries;
+  - integrity does not report a `final` numbered invoice;
+  - PDF: a cancelled invoice contains `STORNIERT` (de) or `CANCELLED` (en), and a `sent` one does not.
+- **Randomized models**: `tests/backend/randomized/test_api_stateful.py`, `tests/web/e2e_random/test_api_random.py`
+  and `tests/web/e2e_random/test_user_journeys_random.py`.
+  - The model learns finalize → `final`, mark-sent, reopen (boss), and that `final` is not outstanding.
+  - Every API model is updated; this follows the maintainer's rule.
+- **Browser** (`tests/web/test_invoice_final_ui.py`, new):
+  - finalize shows `not sent` and the banner;
+  - an edit is saved;
+  - Mark as sent → `sent`;
+  - Back to not sent with a reason → `final`;
+  - a cancelled invoice row is struck through.
+
+## C. Docs
+
+- `docs/numbering.md`, legal note: finalize gives the number and the status *not sent*. The reopen route and its log
+  are described: use it only when the invoice never reached the customer, and ask your tax adviser.
+- `docs/tax-adviser-review.md`: add one open question: "Reopening a numbered invoice that was marked sent or cancelled
+  but never reached the customer (logged with a reason): acceptable?"
+- `CHANGELOG.md` `[Unreleased]` → `### Fixed` entries for the three reports.
+
+## D. Impact on 0.5.0-alpha.1 (#196), to settle when main is merged into it
+
+- `credit-notes-payments.md` freezes every invoice whose status is not `draft`. With alpha.9, **issued** means status
+  not in (`draft`, `final`).
+  - A `final` invoice stays editable and is not posted.
+  - Journal posting moves from finalize to **mark sent** (`final` → `sent`, or `final` → `paid` / `cancelled`
+    directly).
+  - **Reopen** of a posted invoice is refused in 0.5. The storno credit note is the only way back there.
+- **Open problem**: a `final` invoice whose date falls into a period that is locked before it is marked sent. Proposal:
+  marking it sent requires the date to be in an open period, otherwise 409 "change the invoice date". This is decided
+  in the 0.5 spec, not here.
+- This section is tracked as an issue in the 0.5.0-alpha.1 milestone.
+
+## F. "Invoice" button on the projects overview (maintainer request 2026-11-30)
+
+- `#/projects` (`PAGES.projects` in `web/app2.js`): the *Unbilled* cell of a **customer** project with
+  `unbilled_revenue > 0` gets a small button **Invoice** (`data-a="invoiceProject"`, `data-id=<project id>`). It is
+  shown only with the right `can('invoices', 'write')`. The click must not open the row, so stop propagation: the row
+  is `class="click" data-href`.
+- The project page (`PAGES.project`) gets the same button in its head next to *Edit*, under the same conditions
+  (`r.unbilled_revenue > 0`).
+- Action: `POST /api/invoices/from-time` with `{project_id}` (customer and dates empty; the server takes the
+  project's customer and every unbilled billable entry). On success go to `#/doc/invoices/<id>` (a draft). On error
+  show the server message as an error toast.
+- No backend change: the route already takes `project_id`.
+- Browser test `tests/web/test_project_invoice_ui.py`:
+  - a customer project with unbilled time shows the button; the click opens a draft invoice with one line per task and
+    rate;
+  - afterwards the button is gone (the time is billed);
+  - an internal project never shows it.
+
+## E. Work packages
+
+| WP | Agent | Files | Content |
+|---|---|---|---|
+| P1 PDF | implementer | `permita38/core/pdf.py`, `permita38/core/documents.py`, `tests/backend/test_pdf_logo.py`, `tests/backend/test_invoice_stamp.py` | A1, A2, A4, B4 and its PDF tests |
+| P2 backend | implementer | `permita38/core/models.py`, `permita38/core/service/sales.py`, `permita38/core/service/records.py`, `permita38/api/routers/sales.py`, `tests/backend/test_invoice_final.py`, `api/openapi.json` | B1, B5 backend (transitions, reopen) |
+| P3 money sites | implementer (after P2) | `permita38/core/calc.py`, `permita38/core/service/procurement.py`, `permita38/core/service/integrity.py`, plus at most 2 more sites found by the grep, `tests/backend/test_invoice_final_money.py` | B2 |
+| P4 web | implementer (after P2) | `web/app2.js`, `web/app.js`, `web/style.css`, `tests/web/test_invoice_final_ui.py`, `tests/web/test_project_invoice_ui.py` | B3, F |
+| P4d docs | implementer-small | `docs/numbering.md`, `docs/tax-adviser-review.md` | C |
+| P5 models | implementer (after P2 and P3) | the three randomized and e2e model files of B5 | B5 models |
+
+CHANGELOG and the integration are done by the architect.

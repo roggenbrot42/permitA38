@@ -5,10 +5,10 @@ from fastapi import APIRouter, Response
 from pydantic import Field
 
 from permita38.api import money_out
-from permita38.api.deps import Needs, ServicesDep
+from permita38.api.deps import Needs, ServicesDep, SessionOnly
 from permita38.api.responses import present, stored
 from permita38.core import validation as v
-from permita38.core.models import Contract, Document, Project
+from permita38.core.models import Contract, Document, Project, ReopenIn
 from permita38.core.service import invoice_state
 
 router = APIRouter(tags=["sales"])
@@ -64,6 +64,20 @@ def finalize_invoice(rid: str, user: Annotated[dict, Needs("invoices", "write")]
     unpaid), so the response is sent without the ``exclude_none`` filter."""
     doc = services.sales.invoice_view(services.sales.finalize("invoices", rid, user))
     return stored(DocumentResult, _doc(services, "invoices", doc, finalize=True))
+
+
+@router.post(
+    "/invoices/{rid}/reopen",
+    response_model=DocumentResult,
+    response_model_exclude_none=True,
+    summary="take a sent or cancelled invoice back to final (not sent yet); boss only, logged with a reason",
+    dependencies=[SessionOnly],
+)
+def reopen_invoice(
+    rid: str, body: ReopenIn, _: Annotated[dict, Needs("settings", "write", full=True)], services: ServicesDep
+):
+    doc = services.sales.invoice_view(services.sales.reopen_invoice(rid, body.reason))
+    return stored(DocumentResult, _doc(services, "invoices", doc))
 
 
 @router.get("/invoices/{rid}/pdf", response_class=Response, responses={200: {"content": {"application/pdf": {}}}})

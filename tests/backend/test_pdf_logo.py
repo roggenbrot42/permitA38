@@ -183,19 +183,21 @@ def test_each_supported_type_embeds_with_the_right_colour_space():
 
 
 def test_alpha_sources_produce_a_soft_mask():
-    rgba = png(6, 8, 2, 1, b"\x00" + bytes([1, 2, 3, 255, 4, 5, 6, 0]))
-    gray_alpha = png(4, 8, 2, 1, b"\x00" + bytes([9, 255, 8, 7]))
+    rgba = png(
+        6, 8, 3, 1, b"\x00" + bytes([1, 2, 3, 255, 4, 5, 6, 0, 7, 8, 9, 255])
+    )  # transparent pixel inside the content box
+    gray_alpha = png(4, 8, 3, 1, b"\x00" + bytes([9, 255, 8, 7, 6, 255]))
     pal = png(3, 8, 3, 1, b"\x00\x00\x01\x02", plte=bytes(9), trns=bytes([255, 0]))
-    rgb_key = png(2, 8, 2, 1, b"\x00" + bytes([1, 2, 3, 4, 5, 6]), trns=struct.pack(">HHH", 4, 5, 6))
-    gray_key = png(0, 8, 3, 1, b"\x00\x07\x08\x07", trns=struct.pack(">H", 7))
+    rgb_key = png(2, 8, 3, 1, b"\x00" + bytes([1, 2, 3, 4, 5, 6, 1, 2, 3]), trns=struct.pack(">HHH", 4, 5, 6))
+    gray_key = png(0, 8, 3, 1, b"\x00\x08\x07\x08", trns=struct.pack(">H", 7))
     for data in (rgba, gray_alpha, pal, rgb_key, gray_key):
         ok, pdf = put(data)
         assert ok and b"/SMask" in pdf.output()
-    assert streams(put(rgba)[1])[1] == bytes([255, 0])
-    assert streams(put(gray_alpha)[1])[1] == bytes([255, 7])
+    assert streams(put(rgba)[1])[1] == bytes([255, 0, 255])
+    assert streams(put(gray_alpha)[1])[1] == bytes([255, 7, 255])
     assert streams(put(pal)[1])[1] == bytes([255, 0, 255])  # index 2 has no tRNS entry: opaque
-    assert streams(put(rgb_key)[1])[1] == bytes([255, 0])
-    assert streams(put(gray_key)[1])[1] == bytes([0, 255, 0])
+    assert streams(put(rgb_key)[1])[1] == bytes([255, 0, 255])
+    assert streams(put(gray_key)[1])[1] == bytes([255, 0, 255])
 
 
 def test_fully_opaque_rgba_has_no_soft_mask():
@@ -322,7 +324,7 @@ def test_image_dispatches_on_magic_bytes():
 
 
 def test_soft_mask_object_precedes_and_is_referenced_by_its_image():
-    ok, pdf = put(png(6, 8, 2, 1, b"\x00" + bytes([1, 2, 3, 0, 4, 5, 6, 255])))
+    ok, pdf = put(png(6, 8, 3, 1, b"\x00" + bytes([9, 9, 9, 255, 1, 2, 3, 0, 4, 5, 6, 255])))
     out = pdf.output()
     m = re.search(rb"/SMask (\d+) 0 R", out)
     assert ok and m
@@ -354,7 +356,7 @@ def test_large_paeth_image_decodes_quickly():
 
 def test_png_logo_reaches_the_invoice_pdf(boss_client):
     c = boss_client
-    data = png(6, 8, 2, 1, b"\x00" + bytes([200, 10, 10, 255, 10, 10, 200, 0]))
+    data = png(6, 8, 3, 1, b"\x00" + bytes([200, 10, 10, 255, 10, 10, 200, 0, 200, 10, 10, 255]))
     up = c.post("/api/attachments", files={"file": ("logo.png", data, "image/png")})
     assert up.status_code == 200, up.text
     assert c.put("/api/settings", json={"logo": up.json()["name"]}).status_code == 200
@@ -457,10 +459,10 @@ def test_grey_transparency_key_is_compared_at_the_samples_own_depth():
     # 2-bit samples 0, 1, 2 with key 1: the middle pixel is transparent (85 after scaling is not the key)
     ok, pdf = put(png(0, 2, 3, 1, b"\x00\x1b", trns=struct.pack(">H", 1)))
     assert ok and streams(pdf) == (bytes([0, 85, 170]), bytes([255, 0, 255]))
-    ok, pdf = put(png(0, 1, 3, 1, b"\x00\xa0", trns=struct.pack(">H", 1)))  # 1-bit samples 1, 0, 1
-    assert ok and streams(pdf) == (bytes([255, 0, 255]), bytes([0, 255, 0]))
-    ok, pdf = put(png(0, 4, 3, 1, b"\x00\x0f\x80", trns=struct.pack(">H", 8)))  # 4-bit samples 0, 15, 8
-    assert ok and streams(pdf)[1] == bytes([255, 255, 0])
+    ok, pdf = put(png(0, 1, 3, 1, b"\x00\x40", trns=struct.pack(">H", 1)))  # 1-bit samples 0, 1, 0
+    assert ok and streams(pdf) == (bytes([0, 255, 0]), bytes([255, 0, 255]))
+    ok, pdf = put(png(0, 4, 3, 1, b"\x00\x08\xf0", trns=struct.pack(">H", 8)))  # 4-bit samples 0, 8, 15
+    assert ok and streams(pdf)[1] == bytes([255, 0, 255])
 
 
 def test_side_limit_4000_is_accepted_and_4001_is_refused():
@@ -515,3 +517,86 @@ def test_total_idat_length_is_limited(monkeypatch):
     pdfmod._PNG_CACHE.clear()
     monkeypatch.setattr(pdfmod, "_PNG_MAX_IDAT", len(z) - 1)
     assert put(one)[0] is False and put(split)[0] is False  # each part alone is below the limit, the sum is not
+
+
+# ---------------------------------------------------------------- transparent border crop and alignment
+
+
+def _size(pdf: Pdf) -> tuple[int, int, bool]:
+    (rec,) = pdf.images
+    return rec["w"], rec["h"], rec["smask"] is not None
+
+
+def _rgba_block(alpha_at=None) -> bytes:
+    """10x6 RGBA, opaque 4x2 block at (x=2, y=1); `alpha_at` overrides alpha per (x, y)."""
+    alpha_at = alpha_at or {}
+    rows = b""
+    for y in range(6):
+        row = b"\x00"
+        for x in range(10):
+            inside = 2 <= x < 6 and 1 <= y < 3
+            row += bytes([1, 2, 3, alpha_at.get((x, y), 255 if inside else 0)])
+        rows += row
+    return png(6, 8, 10, 6, rows)
+
+
+def test_rgba_transparent_border_is_cropped_without_soft_mask():
+    ok, pdf = put(_rgba_block())
+    assert ok and _size(pdf) == (4, 2, False)
+    assert streams(pdf)[0] == bytes([1, 2, 3] * 8)
+
+
+def test_partly_transparent_pixel_keeps_a_soft_mask_and_is_content():
+    ok, pdf = put(_rgba_block({(2, 1): 128}))
+    assert ok and _size(pdf) == (4, 2, True)
+    assert streams(pdf)[1] == bytes([128] + [255] * 7)
+    ok, pdf = put(_rgba_block({(0, 5): 1}))  # alpha 1 is content: the box grows to it
+    assert ok and _size(pdf) == (6, 5, True)
+
+
+def test_gray_alpha_transparent_right_half_is_cropped():
+    raw = b"\x00" + bytes([9, 255, 8, 255, 7, 0, 6, 0])
+    ok, pdf = put(png(4, 8, 4, 1, raw))
+    assert ok and _size(pdf) == (2, 1, False)
+    assert streams(pdf)[0] == bytes([9, 8])
+
+
+def test_indexed_trns_transparent_strip_is_cropped():
+    raw = b"\x00\x01\x02\x00\x00" + b"\x00\x02\x01\x00\x00"
+    ok, pdf = put(png(3, 8, 4, 2, raw, plte=bytes([0, 0, 0, 10, 10, 10, 20, 20, 20]), trns=bytes([0])))
+    assert ok and _size(pdf) == (2, 2, False)
+    assert streams(pdf)[0] == bytes([1, 2, 2, 1])
+
+
+def test_rgb_colour_key_transparent_strip_is_cropped():
+    px = [bytes([1, 2, 3]), bytes([4, 5, 6]), bytes([9, 9, 9]), bytes([9, 9, 9])]
+    ok, pdf = put(png(2, 8, 4, 1, b"\x00" + b"".join(px), trns=struct.pack(">HHH", 9, 9, 9)))
+    assert ok and _size(pdf) == (2, 1, False)
+    assert streams(pdf)[0] == bytes([1, 2, 3, 4, 5, 6])
+
+
+def test_fully_transparent_image_keeps_its_size():
+    ok, pdf = put(png(6, 8, 3, 2, b"\x00" + bytes([1, 2, 3, 0] * 3) + b"\x00" + bytes([1, 2, 3, 0] * 3)))
+    assert ok and _size(pdf) == (3, 2, True)
+
+
+def test_opaque_rgb_is_not_cropped():
+    ok, pdf = put(png(2, 8, 3, 2, b"\x00" + bytes(9) + b"\x00" + bytes(9)))
+    assert ok and _size(pdf) == (3, 2, False)
+
+
+def _cm_x(pdf: Pdf) -> float:
+    m = re.search(rb"q [\d.]+ 0 0 [\d.]+ ([\d.]+) [\d.]+ cm /Im1 Do Q", b"\n".join(pdf.cur))
+    assert m
+    return float(m.group(1))
+
+
+def test_align_right_places_the_right_edge_at_the_box_edge():
+    data = png(2, 8, 100, 50, (b"\x00" + bytes(300)) * 50)
+    for align, x in (("r", 110.0), ("l", 10.0)):
+        pdf = Pdf()
+        assert pdf.png(data, 10, 10, 200, 50, align=align)
+        assert _cm_x(pdf) == x
+    pdf = Pdf()
+    assert pdf.image(data, 10, 10, 200, 50)
+    assert _cm_x(pdf) == 10.0

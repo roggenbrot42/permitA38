@@ -35,6 +35,8 @@ LABELS = {
         bank="Bankverbindung",
         ref="Ihr Zeichen",
         draft="ENTWURF",
+        cancelled_stamp="STORNIERT",
+        cancelled_note="Diese Rechnung wurde storniert.",
         dear="Sehr geehrte Damen und Herren,",
         contact="Ansprechpartner",
     ),
@@ -63,6 +65,8 @@ LABELS = {
         bank="Bank details",
         ref="Your reference",
         draft="DRAFT",
+        cancelled_stamp="CANCELLED",
+        cancelled_note="This invoice was cancelled.",
         dear="Dear Sir or Madam,",
         contact="Contact",
     ),
@@ -156,7 +160,7 @@ def render(store, kind, doc):
             p = store.attachment_path(logo)
             if p:
                 with open(p, "rb") as f:
-                    pdf.image(f.read(), right - 45 * MM, 18 * MM, 45 * MM, 18 * MM)
+                    pdf.image(f.read(), right - 45 * MM, 18 * MM, 45 * MM, 18 * MM, align="r")
         if first and layout != "modern":
             pdf.text(left, 17 * MM, s.get("company_name", ""), 14, True, accent if layout == "classic" else "#000000")
 
@@ -237,6 +241,11 @@ def render(store, kind, doc):
     if doc.get("title"):
         y += 16
         pdf.text(left, y, doc["title"], 10.5, True)
+    if doc.get("status") == "cancelled":
+        y += 20
+        pdf.text(left, y, L["cancelled_stamp"], 14, True, "#b91c1c")
+        y += 13
+        pdf.text(left, y, L["cancelled_note"], 9, False, "#b91c1c")
     y += 20
     intro = fill(doc.get("intro") if doc.get("intro") not in (None, "") else tpl.get("intro_%s" % kind, ""))
     for ln in pdf.wrap(intro, right - left, 9.5):

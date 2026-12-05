@@ -111,7 +111,7 @@ class SalesService:
             if not doc.get("number"):
                 doc["number"] = self.numbering.allocate(coll, base)
             if doc.get("status", "draft") == "draft":
-                doc["status"] = "sent"
+                doc["status"] = "final" if coll == "invoices" else "sent"
             if coll == "invoices" and not doc.get("due_date"):
                 doc["due_date"] = (base + timedelta(days=int(st["payment_days"]))).isoformat()
             if coll == "offers" and not doc.get("valid_until"):
@@ -286,6 +286,34 @@ class SalesService:
                 raise ServiceError(409, FROZEN_MESSAGE)
             return "label"
         raise ServiceError(409, CANCEL_MESSAGE if req == "cancelled" else FROZEN_MESSAGE)
+
+    def reopen_invoice(self, rid: str, reason: str) -> dict:
+        """Take a sent or cancelled invoice back to "final" (not sent yet); logged in the numbering history."""
+        with self.store.transaction():
+            doc = self._get("invoices", rid)
+            status = doc.get("status") or "draft"
+            if doc.get("imported") or doc.get("original_pdf"):
+                raise ServiceError(409, "An imported invoice is the original record and cannot be reopened.")
+            if status == "paid":
+                raise ServiceError(409, "Reverse the payment first: set the status to sent.")
+            if status == "final":
+                raise ServiceError(409, "The invoice is not sent yet.")
+            if status not in ("sent", "cancelled") or not doc.get("number"):
+                raise ServiceError(409, "Only a sent or cancelled invoice can be reopened.")
+            doc["status"] = "final"
+            saved = self.store.save("invoices", doc)
+            self.store.save(
+                "numbering_log",
+                dict(
+                    doc_type="invoices",
+                    action="reopen",
+                    before={"number": doc["number"], "status": status},
+                    after={"status": "final"},
+                    warnings=[],
+                    reason=reason,
+                ),
+            )
+            return saved
 
     def pdf(self, coll: str, rid: str) -> tuple[bytes, str]:
         doc = self._get(coll, rid)

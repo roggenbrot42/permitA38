@@ -191,7 +191,7 @@ class RecordService:
         if coll in ("offers", "invoices"):
             check_billable_project(self.store, data, old)
             self._check_vat_rates(data.get("vat_rate"), *(ln.get("vat") for ln in data.get("lines") or []))
-            data = self.prepare_document(data, old)
+            data = self.prepare_document(data, old, coll)
             self._check_document_amounts(data)
         elif coll == "expenses":
             # `scan:<id>` marks a booked receipt scan: a client can neither set nor drop it; other values are untouched
@@ -337,12 +337,30 @@ class RecordService:
         if abs(net) > Decimal(str(MAX_MONEY)):
             raise ServiceError(422, "The document total is unrealistically large")
 
-    def prepare_document(self, doc: dict, old: dict | None) -> dict:
+    @staticmethod
+    def _check_invoice_transition(old: dict, doc: dict) -> None:
+        """Status rules of a numbered invoice (draft -> final -> sent/paid/cancelled; back to final only via reopen)."""
+        old_status = old.get("status") or "draft"
+        new_status = doc.get("status") or old_status
+        doc["status"] = new_status
+        if new_status == "final" and old_status != "final":
+            raise ServiceError(409, 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).')
+        if new_status == "draft":
+            raise ServiceError(409, "A numbered invoice cannot go back to draft.")
+
+    def prepare_document(self, doc: dict, old: dict | None, coll: str = "invoices") -> dict:
+        coll_is_invoice = coll == "invoices"
         st = effective_settings(self.store.settings())
         for k in _IMPORT_FIELDS:  # owned by the importer: a client can neither forge nor drop them
             doc.pop(k, None)
         if old:
             doc["number"] = old.get("number")  # numbers are only assigned via finalize
+            if coll_is_invoice and old.get("number"):
+                self._check_invoice_transition(old, doc)
+            elif coll_is_invoice:
+                doc["status"] = "draft"  # an invoice without a number is not finalized
+            elif not doc.get("status"):
+                doc["status"] = old.get("status") or "draft"
             for k in _IMPORT_FIELDS:
                 if k in old:
                     doc[k] = old[k]
