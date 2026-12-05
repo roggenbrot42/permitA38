@@ -4,6 +4,7 @@ from datetime import date
 
 import pytest
 
+from permita38.core.errors import ServiceError
 from permita38.core.repository.sqlite import SQLiteRepository
 from permita38.core.service.numbering import NumberingService
 
@@ -91,3 +92,23 @@ def test_settings_put_refuses_the_keys(boss_client):
     assert got["order_confirmation_pattern"] == "AB-{year}-{n:04d}"
     assert got["order_confirmation_reset"] == "yearly"
     assert boss_client.put("/api/settings", json=got).status_code == 200  # unchanged round trip still works
+
+
+def test_check_refuses_a_pattern_used_by_another_document_type(store):
+    svc = NumberingService(store, clock=lambda: date(2026, 5, 5))
+    for doc_type, taken in (("order_confirmation", "RE-{year}-{n:04d}"), ("invoice", "AB-{year}-{n:04d}")):
+        with pytest.raises(ServiceError) as e:
+            svc.check(doc_type, pattern=taken)
+        assert e.value.status == 400
+        assert "need different patterns" in e.value.message
+    assert svc.check("order_confirmation", pattern="BE-{year}-{n:04d}")["pattern"] == "BE-{year}-{n:04d}"
+    assert svc.config("order_confirmation").pattern == "AB-{year}-{n:04d}"  # nothing written
+
+
+def test_put_numbering_refuses_an_equal_pattern(boss_client):
+    r = boss_client.put("/api/numbering", json={"type": "order_confirmation", "pattern": "AN-{year}-{n:04d}"})
+    assert r.status_code == 400 and "need different patterns" in r.json()["detail"]
+    r = boss_client.put("/api/numbering", json={"type": "offer", "pattern": "AB-{year}-{n:04d}", "confirm": True})
+    assert r.status_code == 400
+    r = boss_client.put("/api/numbering", json={"type": "offer", "pattern": "ANG-{year}-{n:04d}", "confirm": True})
+    assert r.status_code == 200, r.text

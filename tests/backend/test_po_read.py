@@ -156,6 +156,98 @@ def test_errors(setup):
     assert c.post(f"/api/offers/{offer['id']}/order/read", json={"po_attachment": "../x"}).status_code == 422
 
 
+def test_net_only_total_matches(setup):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of(["Bestellnummer: N-1", "Netto 1.000,00 EUR"]))).json()
+    assert body["total_net"] == "1000.00" and body["total_gross"] is None
+    assert body["total_matches"] is True
+    assert not any(n.startswith("Total ") for n in body["notes"])
+
+
+def test_gross_only_total_matches(setup):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of(["Bestellnummer: G-1", "Gesamt 1.190,00 EUR"]))).json()
+    assert body["total_gross"] == "1190.00" and body["total_net"] is None
+    assert body["total_matches"] is True
+
+
+def test_total_is_compared_to_the_cent(setup):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of(["Bestellnummer: C-1", "Gesamt 1.190,01 EUR"]))).json()
+    assert body["total_matches"] is False
+    assert "Total 1,190.01 differs from the offer (1,190.00)" in body["notes"]
+
+
+def test_customer_mismatch_note_text(setup):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of(["Anderer Einkauf AG", "Bestellnummer: M-1"]))).json()
+    assert body["customer_matches"] is False
+    assert "The order seems to be addressed to another customer" in body["notes"]
+
+
+def test_customer_name_matches_on_word_boundaries_case_insensitively(setup):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of(["BEISPIEL KUNDE GMBH", "Bestellnummer: W-1"]))).json()
+    assert body["customer_matches"] is True
+    # a longer word that merely contains the other customer's name is no match
+    body = call(c, offer, upload(c, pdf_of(["Anderer Einkauf AGX", "Bestellnummer: W-2"]))).json()
+    assert body["customer_matches"] is None
+
+
+def test_short_other_name_and_own_company_name_are_no_candidates(setup):
+    c, offer = setup
+    c.post("/api/customers", json={"name": "Abc"})  # fewer than 5 characters
+    c.post("/api/customers", json={"name": "Musterfirma"})  # part of our own company name
+    s = c.get("/api/settings").json()
+    s["company_name"] = "Musterfirma Software GmbH"
+    assert c.put("/api/settings", json=s).status_code == 200
+    body = call(c, offer, upload(c, pdf_of(["Abc", "Musterfirma Software GmbH", "Bestellnummer: S-1"]))).json()
+    assert body["customer_matches"] is None
+
+
+def test_own_offer_number_only_candidate(setup):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of([f"Bestellnummer: {offer['number']}", "Datum: 31.03.2026"]))).json()
+    assert body["po_number"] is None
+    assert "No order number found" in body["notes"]
+    assert not any(n.startswith("Other possible order numbers") for n in body["notes"])
+
+
+def test_own_offer_number_is_not_listed_among_others(setup):
+    c, offer = setup
+    rows = [f"Bestellnummer: {offer['number']}", "PO: 4711"]
+    body = call(c, offer, upload(c, pdf_of(rows))).json()
+    assert body["po_number"] == "4711"
+    assert not any(n.startswith("Other possible order numbers") for n in body["notes"])
+
+
+@pytest.mark.parametrize(
+    ("row", "number"),
+    [("PO 4711", "4711"), ("PO: 4711", "4711"), ("P.O. 4711", "4711"), ("Bestellung 4711", "4711")],
+)
+def test_po_labels(setup, row, number):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of([row]))).json()
+    assert body["po_number"] == number
+
+
+def test_date_label(setup):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of(["Bestellnummer: D-1", "Date: 2026-05-06"]))).json()
+    assert body["po_date"] == "2026-05-06"
+
+
+@pytest.mark.parametrize(
+    "row",
+    ["Angebot vom 01.05.2026", "Lieferdatum: 01.05.2026", "Rechnung fällig 01.05.2026", "Lieferdatum 01.05.2026"],
+)
+def test_other_dates_are_not_the_order_date(setup, row):
+    c, offer = setup
+    body = call(c, offer, upload(c, pdf_of(["Bestellnummer: D-2", row]))).json()
+    assert body["po_date"] is None
+    assert "No order date found" in body["notes"]
+
+
 def test_nothing_is_stored(setup):
     c, offer = setup
     call(c, offer, upload(c, pdf_of(["Bestellnummer: 5"])))

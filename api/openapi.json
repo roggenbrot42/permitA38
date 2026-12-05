@@ -22645,7 +22645,6 @@
           "po_number": {
             "type": "string",
             "maxLength": 200,
-            "minLength": 1,
             "title": "Po Number"
           },
           "po_date": {

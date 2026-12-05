@@ -426,6 +426,12 @@ def test_declared_rights_equal_the_hand_written_table(app):
                     areas = sorted(areas + ["customers"])
                 assert sorted(reqs) == [(a, op, False) for a in areas], (method, path, reqs)
                 reqs = [("invoices", op, False)]
+            if path == "/api/contracts/closing":  # the closing figures need the contracts AND the invoices right
+                assert sorted(reqs) == [("contracts", "read", False), ("invoices", "read", False)], reqs
+                reqs = [("contracts", "read", False)]
+            if path == "/api/offers/{rid}/order/read":  # reading the PO needs offers write AND attachments read
+                assert sorted(reqs) == [("attachments", "read", False), ("offers", "write", False)], reqs
+                reqs = [("offers", "write", False)]
             assert len(reqs) == 1, (method, path, reqs)
             actual[(method, path)] = reqs[0]
     assert actual == EXPECTED | NEW_EXPECTED

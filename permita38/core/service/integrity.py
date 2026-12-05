@@ -20,7 +20,15 @@ from permita38.core import calc, documents, money
 from permita38.core import validation as v
 from permita38.core.accounting.types import Bases
 from permita38.core.models import RECORD_MODELS, scenario_project_refs
-from permita38.core.numbering import Pattern, PatternError, normalize_text, parse_pattern, period_key
+from permita38.core.numbering import (
+    Pattern,
+    PatternError,
+    SeriesEntry,
+    normalize_text,
+    parse_pattern,
+    period_key,
+    series_bounds,
+)
 from permita38.core.repository import Repository
 from permita38.core.repository import schema as _schema
 from permita38.core.repository.dialect import ROW_LOCAL_KINDS
@@ -368,30 +376,36 @@ def _sequence_numbers(ctx: Ctx) -> dict[tuple[str, str], list[int]] | None:
 
 
 def rule_numbering_date_order(ctx: Ctx) -> Iterable[Finding]:
-    """Invoice numbers and dates rise together (docs/specs/alpha9-fixes.md N): one finding per inverted neighbour pair."""
-    patterns = _patterns(ctx)
-    if patterns is None:
+    """Invoice numbers and dates rise together (docs/specs/alpha9-fixes.md N, R3): one finding per invoice that lies
+    outside the date bounds of its number series. Needs only the invoice pattern."""
+    try:
+        pattern = parse_pattern(ctx.settings["invoice_pattern"], strict=False)
+    except (PatternError, KeyError):
         return
-    pattern, reset = patterns["invoices"]
-    groups: dict[str, list[tuple[int, date, dict]]] = {}
+    series: dict[str, list[SeriesEntry]] = {}
     for d in ctx.rows("invoices"):
         number, day = d.get("number"), _day(d.get("date"))
         if not isinstance(number, str) or day is None:
             continue
-        n = pattern.match(number)
-        if n and pattern.date_consistent(number, day):
-            groups.setdefault(period_key(reset, day), []).append((n, day, d))
-    for _period, entries in sorted(groups.items()):
-        entries.sort(key=lambda e: (e[0], e[1]))
-        for (n1, d1, a), (n2, d2, b) in zip(entries, entries[1:]):
-            if d2 < d1 and n1 != n2:
+        n, key = pattern.match(number), pattern.series_key(number)
+        if n and key is not None and pattern.date_consistent(number, day):
+            series.setdefault(key, []).append((n, day, number, d.get("id")))
+    for _key, entries in sorted(series.items()):
+        for n, day, number, rid in sorted(entries, key=lambda e: (e[0], e[1], e[2])):
+            lower, upper = series_bounds(entries, n, rid)
+            parts = []
+            if lower is not None and day < lower[1]:
+                parts.append(f"before {lower[2]} ({lower[1].isoformat()})")
+            if upper is not None and day > upper[1]:
+                parts.append(f"after {upper[2]} ({upper[1].isoformat()})")
+            if parts:
                 yield Finding(
                     "numbering.date_order",
                     WARNING,
                     "invoices",
-                    b.get("id"),
+                    rid,
                     "date",
-                    f"{b['number']} is dated {d2.isoformat()}, before {a['number']} ({d1.isoformat()})",
+                    f"{number} is dated {day.isoformat()}, {' and '.join(parts)}",
                 )
 
 

@@ -49,7 +49,7 @@ api.onUnauthorized = () => { if (S.me) S.expired = true; S.me = null; render(); 
 function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'on' + (err ? ' err' : ''); clearTimeout(toast.t); toast.t = setTimeout(() => t.className = '', err ? 4000 : 1800); }
 const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message, true); } };
 
-const COLL_AREA = { customers: 'customers', projects: 'projects', tasks: 'projects', entries: 'time', contracts: 'contracts', absences: 'absences', offers: 'offers', invoices: 'invoices', expenses: 'expenses', trips: 'trips', templates: 'templates', users: 'team' };
+const COLL_AREA = { customers: 'customers', projects: 'projects', tasks: 'projects', entries: 'time', contracts: 'contracts', absences: 'absences', offers: 'offers', order_confirmations: 'offers', invoices: 'invoices', expenses: 'expenses', trips: 'trips', templates: 'templates', users: 'team' };
 async function loadAll(only) {
   const colls = (only || Object.keys(COLL_AREA)).filter(c => can(COLL_AREA[c]));
   const res = await Promise.all(colls.map(c => api('GET', c)));
@@ -267,7 +267,7 @@ const navAllowed = ([, , , area, need]) => (area === '*' ? true : need === 'writ
 const navFor = () => NAV.filter(n => navAllowed(n) && !(n[0] === 'timeoff' && can('planning')));
 /* which area (and, for the read-only lock, which write area) a page belongs to */
 function pageArea(p, args) {
-  if (p === 'doc') return args[0] === 'offers' ? 'offers' : 'invoices';
+  if (p === 'doc') return args[0] === 'offers' || args[0] === 'order_confirmations' ? 'offers' : 'invoices';
   if (p === 'sales') return can('invoices') ? 'invoices' : 'offers';
   return { customer: 'customers', project: 'projects', numbering: 'settings', import: 'settings', dataexport: 'settings' }[p] || NAV.find(n => n[0] === p)?.[3] || null;
 }
@@ -275,7 +275,7 @@ const ROLE_LABEL = { boss: 'Boss', employee: 'Employee', accountant: 'Accountant
 function route() { const [p, ...a] = (location.hash.replace(/^#\/?/, '') || 'today').split('/'); return [p, a]; }
 function deny() { toast('Not available for your role'); const first = navFor()[0]; location.hash = '#/' + (first ? first[0] : 'today'); }
 /* a page whose area the role may read but not write: take the write controls away */
-const WRITE_ACTIONS = ['editCustomer', 'newDoc', 'billTime', 'billTimeInto', 'editProject', 'editTask', 'supNew', 'supEdit', 'supDelete', 'supAdopt', 'offNew', 'offEdit', 'offDelete', 'offReview', 'offAccept', 'offReject', 'offReopen', 'offUnaccept', 'allocCancel', 'docSave', 'docFinalize', 'docMarkSent', 'docReopen', 'invoiceProject', 'docAccept', 'docToInvoice', 'payRecord', 'payReverse', 'addLine', 'saveSettings', 'editTemplate', 'editUser', 'delLine', 'docPdfDelete', 'newTrip', 'timerStart', 'timerStop', 'timerAdd', 'timerPlay'];
+const WRITE_ACTIONS = ['editCustomer', 'newDoc', 'billTime', 'billTimeInto', 'editProject', 'editTask', 'supNew', 'supEdit', 'supDelete', 'supAdopt', 'offNew', 'offEdit', 'offDelete', 'offReview', 'offAccept', 'offReject', 'offReopen', 'offUnaccept', 'allocCancel', 'docSave', 'docFinalize', 'docMarkSent', 'docReopen', 'invoiceProject', 'docAccept', 'docToInvoice', 'docRecordPo', 'docToOc', 'contractFulfil', 'payRecord', 'payReverse', 'addLine', 'saveSettings', 'editTemplate', 'editUser', 'delLine', 'docPdfDelete', 'newTrip', 'timerStart', 'timerStop', 'timerAdd', 'timerPlay'];
 function lockPage(root, p) {
   root.querySelectorAll('[data-a]').forEach(el => { if (WRITE_ACTIONS.includes(el.dataset.a)) { if (el.tagName === 'TR') { delete el.dataset.a; el.classList.remove('click'); } else el.remove(); } });
   root.querySelectorAll('[data-change="docStatus"]').forEach(el => el.remove());
@@ -599,7 +599,7 @@ PAGES.plan = async (tab = 'forecast') => {
   const head = `<div class="head"><div><h1>Planning</h1><div class="muted">Where is your time going – and what is still free?</div></div></div><div class="tabs">${tabs.map(([k, l]) => `<a href="#/plan/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>`;
   if (tab === 'vacation') return head + await PAGES.planVacation();
   await loadAll(['contracts', 'absences', 'customers', 'users', 'offers', 'projects']);
-  if (tab === 'contracts') return head + contractsView();
+  if (tab === 'contracts') { await loadClosing(); return head + contractsView(); }
   if (tab === 'timeoff') return head + await timeoffView(true);
   const OV_WEEKS = [4, 12, 26, 52];
   const weeks = OV_WEEKS.includes(+lsGet('fcWeeks')) ? +lsGet('fcWeeks') : 12, uid = lsGet('fcUser');
@@ -692,7 +692,20 @@ A.fcUser = el => { localStorage.fcUser = el.value; render(); };
 /* shared by the Planning > Contracts tab and the project page */
 const contractPeriod = c => `${fmtDate(c.start)} – ${fmtDate(c.end)}`;
 const contractHours = c => c.hours_per_week ? c.hours_per_week + ' h/week' : (c.total_hours || '') + ' h total';
-const contractPill = c => `<span class="pill ${c.status === 'done' ? '' : 'good'}">${esc(c.status || 'confirmed')}</span>`;
+/* GET contracts/closing: {contract id: {ready, ...}} for confirmed contracts; empty without the right or on a failure */
+async function loadClosing() {
+  S.closing = {};
+  if (!can('contracts') || !can('invoices')) return;   // the route needs both read rights
+  try { S.closing = await api('GET', 'contracts/closing') || {}; } catch (e) { S.closing = {}; }
+}
+const contractPill = c => c.status === 'done' ? '<span class="pill good">Fulfilled</span>'
+  : `<span class="pill good">${esc(c.status || 'confirmed')}</span>${S.closing?.[c.id]?.ready ? ` <span class="pill warn" data-ready="${esc(c.id)}">Ready to close</span>${can('contracts', 'write') ? ` <button class="sm" data-a="contractFulfil" data-id="${esc(c.id)}">Mark fulfilled</button>` : ''}` : ''}`;
+A.contractFulfil = async el => {
+  const c = S.d.contracts.find(x => x.id === el.dataset.id); if (!c) return;
+  if (!confirm(`Mark the contract "${c.title}" as fulfilled?`)) return;
+  await api('PUT', 'contracts/' + c.id, { ...c, status: 'done' });
+  toast('Contract fulfilled'); await loadAll(['contracts']); render();
+};
 function contractsView() {
   const cs = S.d.contracts;
   return `<div class="hint">Enter confirmed work as <b>hours per week</b> or a <b>total hour budget</b> between two dates. Open offers (with a plan) show up in the planning Overview as possible work; when you accept an offer, it becomes a contract.</div>
@@ -708,7 +721,8 @@ A.editContract = el => {
       { k: 'project_id', l: 'Project', t: 'select', o: projectOptions(c.id && !c.project_id, undefined, c.project_id || null, true) },
       { k: 'start', l: 'Start', t: 'date', row: 1 }, { k: 'end', l: 'End', t: 'date', row: 1 },
       { k: 'hours_per_week', l: 'Hours per week', t: 'number', row: 2, h: 'Either this… (entering one clears the other)' }, { k: 'total_hours', l: 'Total hours', t: 'number', row: 2, h: '…or this (spread over the period)' }, { k: 'rate', l: 'Hourly rate (€)', t: 'number', m: true, row: 2 },
-      { k: 'status', l: 'Status', t: 'select', o: ['confirmed', 'done'] }],
+      { k: 'status', l: 'Status', t: 'select', o: [['confirmed', 'Confirmed'], ['done', 'Fulfilled']] }],
+    note: (() => { const po = c.offer_id && (S.d.offers || []).find(o => o.id === c.offer_id)?.po_number; return po ? `<p class="small" data-po-note>Customer order (PO): <b>${esc(po)}</b></p>` : ''; })(),
     save: async v => { if (!v.title || !v.start || !v.end) throw new Error('Title, start and end are required'); if (!v.project_id) throw new Error('Choose a project'); if (!(v.hours_per_week > 0) && !(v.total_hours > 0)) throw new Error('Enter hours per week or total hours'); if (v.hours_per_week > 0) v.total_hours = null; else v.hours_per_week = null; await save('contracts', v); render(); },
     del: c.id ? async () => { await api('DELETE', 'contracts/' + c.id); await loadAll(['contracts']); render(); } : null
   });

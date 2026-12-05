@@ -351,6 +351,106 @@ error toast.
   - integrity reports an inverted pair as a warning.
 - Browser: finalize of a back-dated draft shows the confirm, and Yes finalizes with the corrected date.
 
+## R3. Decisions after the reviews of N and R2 (architect, 2026-11-30)
+
+The logic review drove ~25k random operations against an independent oracle. On clean configurations the rule holds:
+no inverted pair, the counter is unchanged on every refusal, and integrity finds exactly the inverted pairs. The
+review found two code bugs and two weaknesses in how N defines the sequence. These decisions replace the N
+definitions where they differ.
+
+- **R3.1 The sequence is the visible number series**, not the reset period.
+  - Two invoice numbers belong to the same sequence when they match the current invoice pattern, are
+    date-consistent for their own date, and have the same **series key**. The series key is the number with its
+    sequence digits masked; with `RE-{year}-{n:04d}`, both `RE-2026-0007` and `RE-2026-0012` give `RE-2026-#`.
+  - Reset scope plays no role any more.
+  - A pattern without date tokens is one series for all years, which closes the escapes of `RE-{n:04d}` with a yearly
+    reset and of `RE-{year}-{n}` with a monthly reset.
+  - After a reset change from yearly to never, `RE-2025-#` and `RE-2026-#` stay separate series, so there are no
+    false positives.
+  - The same definition is used by the write checks and by integrity.
+- **R3.2 Global bounds, not neighbours.** For an invoice X with sequence number n in series S:
+  - lower bound = the latest date among invoices of S with a number < n;
+  - upper bound = the earliest date among invoices of S with a number > n;
+  - X needs `lower <= date(X) <= upper`, where a missing side has no bound.
+  - On clean data this equals the neighbour rule, and it also stops new inversions next to an existing one.
+  - This fixes the successor-pick bug: with equal n, the earliest date wins.
+- **R3.3 Edits that improve are allowed.** A PUT date change that violates the bounds is still accepted when the old
+  date violated them too and the new date is strictly closer to the allowed interval. Any other violation is refused.
+  This keeps legacy inversions fixable.
+- **R3.4 Structured 409.** `ServiceError(409, message, body={...})` with these body keys next to `detail`:
+  - `code: "numbering.date_order"`;
+  - `side: "before" | "after"`;
+  - `bound_number`: the invoice that sets the violated bound;
+  - `bound_date`: ISO;
+  - `suggested_date`: only for side `before` on finalize, = max(bound_date, today).
+  - The message stays human-readable. The web reads only these fields, never the message text.
+  - Side `before` on finalize gives the confirm of N. Side `after` shows the message as an error toast, with no
+    redate offer.
+- **R3.5 The backwards warning names the real bound.**
+  - It takes the first number that allocation would really hand out (the first free candidate, as in `preview[0]`).
+  - It warns only if a **used** number above that candidate exists in the series.
+  - It names that number's date: `Number <candidate> and the following ones can only be used for invoices dated on or
+    before <date> (<that number>).`
+- **R3.6 Integrity** needs only the invoice pattern; it no longer skips when the offer pattern fails to parse. Rule
+  `numbering.date_order` is a warning. It reports one finding per invoice that lies outside its R3.2 bounds, naming
+  the bound invoice.
+- **R3.7 One transaction for an invoice PUT.** `RecordService.update` for invoices reads `old`, runs the checks
+  (transitions, R1.5, N) and saves inside one `store.transaction()`, so a finalize cannot slip in between.
+- **R3.8 Tests:**
+  - the successor-pick case: `X{year}-{n:04d}`, reset never, from the review;
+  - the escape cases of R3.1;
+  - no false positive after a reset change;
+  - an existing inversion plus a new finalize (R3.2);
+  - R3.3 improving and worsening edits;
+  - R3.4 body fields for both sides;
+  - R3.5 with taken numbers (1, 2, 4, 5 and next=1 → candidate 3 bound 0004's date; next=5 → no warning);
+  - R3.6 with a broken offer pattern;
+  - duplicate numbers in one series. Remove the `exclude_id` parameter if it is still unused.
+  - Browser (`tests/web/test_invoice_date_order_ui.py`): the confirm uses the body fields, a number with spaces
+    (pattern `RE {year} {n:04d}`) works, and a side `after` 409 shows the toast.
+
+## W. Step buttons instead of the status select (maintainer, 2026-11-30)
+
+The *Set status…* select disappears from the invoice editor and the order-confirmation editor. Each process gets two
+step buttons, **Back** (left) and **Next** (right, primary), and a separate **Cancel**. Offers keep their select
+(accepted/rejected is a decision, not a step). Labels name the target step. A button that has no step in the current
+state is not shown.
+
+**Invoice**
+
+| Status | Back | Next | Cancel |
+|---|---|---|---|
+| draft (no number) | – | *Finalize & number* (existing) | – (*Delete draft* stays) |
+| final (not sent) | – | **Mark as sent** | yes |
+| sent | **← Back to not sent…** (boss only; the existing reopen with reason) | **Mark as paid** | yes |
+| paid | **← Mark unpaid** (PUT `sent`, clears `paid_date`) | – | – |
+| cancelled | **← Back to not sent…** (boss only; reopen) | – | – |
+
+- **Mark as paid:** a small form with *Paid on* (date, default today, required), then PUT `status: "paid"` and
+  `paid_date`.
+- **Mark unpaid:** asks a confirm(), then PUTs `status: "sent"` and `paid_date: null`.
+- **Cancel:** a `danger` button. Its confirm reads: `Cancel invoice <number>? It keeps its number; the PDF is stamped
+  STORNIERT.` Yes → PUT `status: "cancelled"`. A paid invoice cannot be cancelled from the UI; it must be marked unpaid
+  first.
+
+**Order confirmation**
+
+| Status | Back | Next | Cancel |
+|---|---|---|---|
+| draft | – | *Finalize & number* | – (*Delete draft*) |
+| final | – | **Mark as sent** | yes |
+| sent | – | – | yes |
+| cancelled | **← Undo cancel** (PUT `sent`; the server's R1.3 rules decide) | – | – |
+
+- The server is unchanged; all transitions already exist. Errors show as toasts.
+- Write actions go into `WRITE_ACTIONS`, e.g. `docMarkPaid`, `docMarkUnpaid`, `docCancel` and `docUndoCancel`.
+- The banner texts stay.
+- **Tests:**
+  - `tests/web/test_invoice_steps_ui.py`: every row of both tables, the buttons shown, the result and the hidden
+    select;
+  - update browser tests and the random user journeys that used `[data-change="docStatus"]` on invoices or order
+    confirmations.
+
 ## E. Work packages
 
 | WP | Agent | Files | Content |

@@ -79,6 +79,15 @@ class Pattern:
         value = int(m.group("n"))
         return value if 0 < value <= MAX_NUMBER else None
 
+    def series_key(self, text: str) -> str | None:
+        """The number with its sequence digits masked as ``#`` (``RE-2026-0007`` -> ``RE-2026-#``); None if the
+        pattern did not produce ``text``. Two numbers with the same key belong to one visible number series."""
+        m = self._regex().fullmatch(text)
+        if not m:
+            return None
+        a, b = m.span("n")
+        return text[:a] + "#" + text[b:]
+
     def date_consistent(self, text: str, day: date) -> bool:
         """False if a {year}/{yy}/{month} part of ``text`` differs from ``day`` (a number from another period)."""
         m = self._regex().fullmatch(text)
@@ -97,6 +106,25 @@ class Pattern:
             else:
                 pieces.append(r"(?P<n>\d+)")
         return re.compile("".join(pieces))
+
+
+# (sequence number, date, number, record id) of a numbered invoice in one series
+SeriesEntry = tuple[int, date, str, str | None]
+
+
+def series_bounds(
+    entries: list[SeriesEntry], n: int, exclude_id: str | None = None
+) -> tuple[SeriesEntry | None, SeriesEntry | None]:
+    """The (lower, upper) date bound of sequence number ``n`` in a series (docs/specs/alpha9-fixes.md R3.2).
+
+    lower = the entry with the latest date among those with a smaller number; upper = the entry with the earliest
+    date among those with a larger number. Entries with the same number bound nothing."""
+    rest = [e for e in entries if not (exclude_id and e[3] == exclude_id)]
+    below = [e for e in rest if e[0] < n]
+    above = [e for e in rest if e[0] > n]
+    lower = max(below, key=lambda e: (e[1], e[0])) if below else None
+    upper = min(above, key=lambda e: (e[1], e[0])) if above else None
+    return lower, upper
 
 
 def parse_pattern(text: str, *, strict: bool = True) -> Pattern:

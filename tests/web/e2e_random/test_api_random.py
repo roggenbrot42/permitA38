@@ -74,8 +74,9 @@ class ApiSim:
         self.member_id = member.get("/auth/me")["id"]
         self.model: dict[str, dict[str, dict]] = {c: {} for c in COLLS}
         self.docs: dict[str, dict[str, dict]] = {"offers": {}, "invoices": {}}
-        self.numbers = {"offers": 0, "invoices": 0}
+        self.numbers = {"offers": 0, "invoices": 0, "order_confirmations": 0}
         self.credit_notes = 0  # numbered credit notes (storno, partial); they are documents in /invoices too
+        self.ordered: set[str] = set()  # offers that already went through the order-confirmation path
         self.timer_running = False
         self.log: list[str] = []
         self.n = 0
@@ -477,6 +478,124 @@ class ApiSim:
         self.say(f"invoice {rid} credit {kind}")
         self.check_finance()
 
+    # ---------------------------------------------------------------- order confirmations (PO -> AB)
+    def oc_put(self, rid, status, **extra):
+        oc = self.boss.get(f"/order_confirmations/{rid}")
+        oc["status"] = status
+        oc.update(extra)
+        return self.boss.http.put(f"/order_confirmations/{rid}", json=oc)
+
+    def op_order_confirmation(self):
+        """The path of a customer order: PO on a sent offer, draft confirmation, own AB counter, the transitions of
+        the spec (final -> sent <-> cancelled, never back), delete rules, a second contract refused, PO on invoices."""
+        h = self.boss.http
+        today = self.today.isoformat()
+        drafts = [i for i, d in self.docs["offers"].items() if d["status"] == "draft"]
+        if drafts:  # not numbered, not sent: no PO yet
+            r = h.post(f"/offers/{drafts[0]}/order", json={"po_number": "PO-0", "po_date": today})
+            assert r.status_code == 409 and r.json() == {"detail": "Finalize and send the offer first."}, r.text
+        offers = [i for i, d in self.docs["offers"].items() if d["number"] and i not in self.ordered]
+        if not offers:
+            return
+        rid = self.rng.choice(offers)
+        self.ordered.add(rid)
+        n = self.n = self.n + 1
+        po = {"po_number": f"PO-{n}", "po_date": today}
+        # a plan lets the accept step create a contract; PUT replaces the offer, so do it before the PO
+        offer = self.boss.get(f"/offers/{rid}")
+        offer["plan"] = {"start": today, "end": (self.today + timedelta(days=30)).isoformat(), "total_hours": 10}
+        assert h.put(f"/offers/{rid}", json=offer).status_code == 200
+        # rights, shape, order of the checks
+        assert self.member.http.post(f"/offers/{rid}/order", json=po).status_code == 403
+        assert self.member.http.post(f"/offers/{rid}/to-order-confirmation").status_code == 403
+        assert self.member.http.get("/order_confirmations").status_code == 403
+        for bad in ({**po, "po_number": "  "}, {**po, "po_date": "2026-02-30"}, {"po_number": "x"}, {**po, "extra": 1}):
+            assert h.post(f"/offers/{rid}/order", json=bad).status_code == 422, bad
+        r = h.post(f"/offers/{rid}/order", json={**po, "po_attachment": "abcdef12.pdf"})
+        assert r.status_code == 422, r.text  # the attachment must exist
+        assert h.post(f"/offers/{'deadbeef0000'}/order", json=po).status_code == 404
+        no_po = h.post(f"/offers/{rid}/to-order-confirmation")
+        assert no_po.status_code == 409 and no_po.json() == {"detail": "Record the customer's order (PO) first."}
+        # record the PO: the offer is won
+        r = h.post(f"/offers/{rid}/order", json={**po, "po_number": f"  {po['po_number']}  "})
+        assert r.status_code == 200, r.text
+        got = r.json()
+        assert (got["po_number"], got["po_date"], got["status"]) == (po["po_number"], today, "accepted"), got
+        # the draft copy
+        r = h.post(f"/offers/{rid}/to-order-confirmation")
+        assert r.status_code == 200, r.text
+        oc = r.json()
+        assert oc["status"] == "draft" and not oc.get("number") and oc["offer_id"] == rid, oc
+        assert (oc["po_number"], oc["po_date"], oc["customer_id"]) == (po["po_number"], today, offer["customer_id"])
+        assert [ln["amount"] for ln in oc["lines"]] == [ln["amount"] for ln in offer["lines"]]
+        assert oc["service_from"] == today and oc["service_to"] == offer["plan"]["end"], oc
+        again = h.post(f"/offers/{rid}/to-order-confirmation")
+        assert again.status_code == 409 and again.json() == {"detail": "The order confirmation draft already exists."}
+        # a draft does not block a new PO; the confirmation keeps the copy it made
+        newer = {**po, "po_number": po["po_number"] + "b"}
+        assert h.post(f"/offers/{rid}/order", json=newer).status_code == 200
+        assert self.boss.get(f"/order_confirmations/{oc['id']}")["po_number"] == po["po_number"]
+        # finalize: its own counter, never the offers' or invoices'
+        r = h.post(f"/order_confirmations/{oc['id']}/finalize")
+        assert r.status_code == 200, r.text
+        self.numbers["order_confirmations"] += 1
+        number = f"AB-{self.today.year}-{self.numbers['order_confirmations']:04d}"
+        assert (r.json()["number"], r.json()["status"]) == (number, "final"), r.json()
+        assert h.post(f"/order_confirmations/{oc['id']}/finalize").json()["number"] == number
+        pdf = h.get(f"/order_confirmations/{oc['id']}/pdf")
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+        # section 1.3: no paid/accepted/rejected, no draft or back to final once sent, delete only before a number
+        for st_ in ("paid", "accepted", "rejected"):
+            r = self.oc_put(oc["id"], st_)
+            assert r.status_code == 422 and r.json() == {"detail": f"An order confirmation cannot be {st_}."}, r.text
+        r = self.oc_put(oc["id"], "draft")
+        assert r.status_code == 409 and r.json() == {"detail": "A numbered order confirmation cannot go back to draft."}
+        assert h.delete(f"/order_confirmations/{oc['id']}").status_code == 409
+        # the PO is quoted now
+        r = h.post(f"/offers/{rid}/order", json=po)
+        assert r.status_code == 409 and r.json() == {
+            "detail": f"The order confirmation {number} quotes this PO; cancel it first."
+        }, r.text
+        again = h.post(f"/offers/{rid}/to-order-confirmation")
+        assert again.status_code == 409 and again.json() == {
+            "detail": f"The order confirmation {number} already exists."
+        }
+        for st_ in ("sent", "cancelled", "sent", "cancelled"):
+            r = self.oc_put(oc["id"], st_)
+            assert r.status_code == 200 and r.json()["status"] == st_, (st_, r.text)
+        r = self.oc_put(oc["id"], "final")
+        assert r.status_code == 409 and "cannot go back to not sent" in r.json()["detail"], r.text
+        assert self.oc_put(oc["id"], "sent").status_code == 200
+        assert self.oc_put(oc["id"], "cancelled").status_code == 200
+        assert h.delete(f"/order_confirmations/{oc['id']}").status_code == 409, "a cancelled one is kept too"
+        # cancelled: the PO can change and a new draft may follow; a draft is deletable
+        assert h.post(f"/offers/{rid}/order", json=newer).status_code == 200
+        r = h.post(f"/offers/{rid}/to-order-confirmation")
+        assert r.status_code == 200 and r.json()["po_number"] == newer["po_number"], r.text
+        assert h.delete(f"/order_confirmations/{r.json()['id']}").status_code == 204
+        assert h.get(f"/order_confirmations/{r.json()['id']}").status_code == 404
+        # the offer becomes a contract once; a second accept would create a second project
+        acc = h.post(f"/offers/{rid}/accept")
+        assert acc.status_code == 200 and acc.json()["contract"]["offer_id"] == rid, acc.text
+        for coll in ("projects", "contracts"):  # the accept made a project and a contract the model must know
+            self.fix_model_after_fuzz(coll)
+        again = h.post(f"/offers/{rid}/accept")
+        assert again.status_code == 409 and again.json() == {"detail": "The contract for this offer already exists."}
+        # the PO travels to the invoice; order confirmations are no money
+        r = h.post(f"/offers/{rid}/to-invoice")
+        assert r.status_code == 200, r.text
+        assert (r.json()["po_number"], r.json()["po_date"]) == (newer["po_number"], today), r.json()
+        assert "po_attachment" not in r.json()
+        self.docs["invoices"][r.json()["id"]] = {
+            "lines": offer["lines"],
+            "status": "draft",
+            "number": None,
+            "customer": offer["customer_id"],
+        }
+        self.docs["offers"][rid]["status"] = "accepted"
+        self.say(f"offer {rid} -> PO -> order confirmation {number} (cancelled), contract, invoice with PO")
+        self.check_finance()
+
     def op_doc_negative(self):
         kind = self.rng.choice(["offers", "invoices"])
         empty = self.boss.post(f"/{kind}", {"customer_id": self.rng.choice(self.ids("customers")), "lines": []})
@@ -784,7 +903,7 @@ class ApiSim:
         """Safety net: the backend now rejects invalid dates/numbers, so there should be nothing to delete. Kept so a
         regression shows up as a count instead of as a poisoned session."""
         removed = 0
-        for coll in COLLS + ["offers", "invoices"]:
+        for coll in COLLS + ["offers", "order_confirmations", "invoices"]:
             for rec in self.boss.get(f"/{coll}"):
                 bad = False
                 for k in self.DATE_FIELDS:
@@ -882,6 +1001,7 @@ class ApiSim:
         ("doc_transitions", 2),
         ("doc_reopen", 2),
         ("doc_negative", 1),
+        ("order_confirmation", 3),
         ("from_time", 2),
         ("timer", 2),
         ("dashboard", 2),

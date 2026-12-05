@@ -485,6 +485,7 @@ def old_db(tmp_path, monkeypatch):
             "inv_b": old.save("invoices", {"number": "RE-2026-0001", "title": "inv001 second"}),
             "absence": old.save("absences", {"user_id": "inv001", "start": "2026-03-10", "end": "2026-03-01"}),
             "bad_date": old.save("entries", {"date": "5.3.2026", "minutes": -5}),
+            "offer": old.save("offers", {"number": "AN-2026-0001", "title": "off001 old offer"}),
         }
         old.close()
     return data, planted
@@ -531,22 +532,26 @@ def test_migration_keeps_old_violations_and_they_stay_writable(old_db):
 def test_migration_does_not_change_old_rows(old_db):
     data, _ = old_db
     raw = sqlite3.connect(data / DB_FILENAME)
-    before = {
-        t: raw.execute(f'SELECT * FROM "{t}" ORDER BY id').fetchall() for t in ("invoices", "absences", "entries")
-    }
+    tables = ("invoices", "offers", "absences", "entries")
+    before = {t: raw.execute(f'SELECT * FROM "{t}" ORDER BY id').fetchall() for t in tables}
     raw.close()
     repo = SQLiteRepository(data)
     repo.startup()
-    after = {t: repo.conn.execute(f'SELECT * FROM "{t}" ORDER BY id').fetchall() for t in before}
+    after = {t: repo.conn.execute(f'SELECT * FROM "{t}" ORDER BY id').fetchall() for t in tables}
+    po_cols = {
+        t: repo.conn.execute(f'SELECT po_number, po_date, po_attachment FROM "{t}" ORDER BY id').fetchall()
+        for t in ("invoices", "offers")
+    }
     repo.close()
-    for (
-        t,
-        rows,
-    ) in before.items():  # later migrations append nullable columns: compare the old columns, new ones are NULL
+    # later migrations append nullable columns: compare the old columns, the new ones are NULL
+    for t, rows in before.items():
         width = len(rows[0]) if rows else 0
-        assert [r[:width] for r in after[t]] == rows
-        assert all(v is None for r in after[t] for v in r[width:])
-    assert sum(len(v) for v in before.values()) == 4
+        assert [r[:width] for r in after[t]] == rows, t
+        assert all(v is None for r in after[t] for v in r[width:]), t
+    # the old documents carry no purchase order
+    for t in ("invoices", "offers"):
+        assert po_cols[t] and all(row == (None, None, None) for row in po_cols[t]), t
+    assert sum(len(v) for v in before.values()) == 5
 
 
 def test_checkdb_reports_grandfathered_rows_after_migration(old_db):

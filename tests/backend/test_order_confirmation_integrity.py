@@ -88,3 +88,59 @@ def test_importer_imports_order_confirmations_with_project(store, tmp_path):
     import_json(store, old)
     rec = store.get("order_confirmations", "oc0000000001")
     assert rec["project_id"] == "proj00000001" and not rec.get("number")
+
+
+def test_check_db_is_clean_on_a_realistic_demo_data_set(boss_client, app):
+    """Offers with PO, an order confirmation (draft and sent), a contract and invoices, all made through the API."""
+    c = boss_client
+    cust = c.post("/api/customers", json={"name": "Alpha Demo", "rate": 80}).json()
+    proj = c.post("/api/projects", json={"name": "Relaunch", "customer_id": cust["id"], "kind": "customer"}).json()
+    att = c.post("/api/attachments", files={"file": ("po.pdf", b"%PDF-1.4\n%%EOF\n", "application/pdf")}).json()["name"]
+    lines = [{"description": "Work", "qty": 10, "unit": "h", "price": 100}]
+    plan = {"start": "2026-03-02", "end": "2026-03-27", "total_hours": 10, "rate": 100}
+    ocs = []
+    for i in range(2):
+        off = c.post(
+            "/api/offers",
+            json={
+                "customer_id": cust["id"],
+                "project_id": proj["id"],
+                "title": f"Job {i}",
+                "lines": lines,
+                "plan": plan,
+            },
+        ).json()
+        assert c.post(f"/api/offers/{off['id']}/finalize").status_code == 200
+        po = {"po_number": f"PO-{i}", "po_date": "2026-03-01", **({"po_attachment": att} if i == 0 else {})}
+        r = c.post(f"/api/offers/{off['id']}/order", json=po)
+        assert r.status_code == 200, r.text
+        oc = c.post(f"/api/offers/{off['id']}/to-order-confirmation")
+        assert oc.status_code == 200, oc.text
+        ocs.append(oc.json()["id"])
+    sent = c.post(f"/api/order_confirmations/{ocs[0]}/finalize")  # the second stays a draft
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["number"]
+    body = {**sent.json(), "status": "sent"}
+    assert c.put(f"/api/order_confirmations/{ocs[0]}", json=body).status_code == 200
+    r = c.post(
+        "/api/contracts",
+        json={
+            "title": "Demo contract",
+            "customer_id": cust["id"],
+            "project_id": proj["id"],
+            "start": "2026-03-02",
+            "end": "2026-03-27",
+            "hours_per_week": 10,
+        },
+    )
+    assert r.status_code == 200, r.text
+    for day in ("2026-03-30", "2026-04-02"):
+        body = {"customer_id": cust["id"], "project_id": proj["id"], "date": day, "lines": lines, "po_number": "PO-0"}
+        inv = c.post("/api/invoices", json=body)
+        assert inv.status_code == 200, inv.text
+        fin = c.post(f"/api/invoices/{inv.json()['id']}/finalize")
+        assert fin.status_code == 200, fin.text
+        assert c.put(f"/api/invoices/{inv.json()['id']}", json={**fin.json(), "status": "sent"}).status_code == 200
+    store = app.state.services.store
+    assert len(store.list("order_confirmations")) == 2 and len(store.list("offers")) == 2
+    assert IntegrityService(store).run() == []
