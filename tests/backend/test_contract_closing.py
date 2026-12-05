@@ -186,3 +186,46 @@ def test_invoice_naming_another_offer_on_the_same_project_does_not_count(store, 
     invoice(store, "inv0000002", 400, "paid")  # no offer: project and date
     got = closing(boss_client)["contr00001"]
     assert got["invoiced"] == "400.00" and got["ready"] is False
+
+
+def pay(store, iid, cents, pid, day="2026-11-12"):
+    store.save("payments", {"id": pid, "document_id": iid, "date": day, "amount_cents": cents, "method": "bank",
+                            "kind": "payment", "created_at": 1, "created_by": "userxxxx01"})  # fmt: skip
+
+
+def test_a_final_invoice_next_to_a_paid_one_is_not_paid(store, boss_client):
+    contract(store)
+    invoice(store, "inv0000001", 2500, "paid")
+    invoice(store, "inv0000002", 1500, "final")
+    got = closing(boss_client)["contr00001"]
+    assert got["all_paid"] is False and got["ready"] is False and got["invoiced"] == "4000.00"
+
+
+def test_a_sent_invoice_covered_by_payment_rows_is_paid(store, boss_client):
+    contract(store)
+    invoice(store, "inv0000001", 4000, "sent", vat_rate=0)
+    pay(store, "inv0000001", 300000, "pay0000001")
+    pay(store, "inv0000001", 100000, "pay0000002")
+    assert closing(boss_client)["contr00001"] == {
+        "value": "4000.00", "invoiced": "4000.00", "open": "0.00", "all_paid": True, "ready": True,
+    }  # fmt: skip
+
+
+def test_a_stornoed_invoice_is_excluded_like_a_cancelled_one(store, boss_client):
+    contract(store)
+    invoice(store, "inv0000001", 4000, "paid")
+    invoice(store, "inv0000002", 100, "sent")  # gross 119.00, fully credited by a storno credit note
+    store.save("invoices", {"id": "cn00000001", "kind": "credit_note", "credit_kind": "storno", "status": "sent",
+                            "corrects_id": "inv0000002", "date": "2026-11-11", "number": "G-1",
+                            "issued": {"gross": 11900, "net": 10000, "vat": 1900}})  # fmt: skip
+    assert closing(boss_client)["contr00001"] == {
+        "value": "4000.00", "invoiced": "4000.00", "open": "0.00", "all_paid": True, "ready": True,
+    }  # fmt: skip
+
+
+def test_a_raw_paid_status_with_an_open_amount_is_not_paid(store, boss_client):
+    contract(store)
+    invoice(store, "inv0000001", 4000, "paid", vat_rate=0)
+    pay(store, "inv0000001", 100000, "pay0000001")  # 1000.00 of 4000.00: partial payment rows
+    got = closing(boss_client)["contr00001"]
+    assert got["all_paid"] is False and got["ready"] is False

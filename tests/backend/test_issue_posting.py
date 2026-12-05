@@ -317,11 +317,20 @@ def test_invoice_before_the_start_does_not_post(repo, sales):
 
 
 def test_refinalize_is_idempotent(repo, sales):
+    """Finalizing a final invoice again keeps the number and posts nothing; Mark as sent twice posts exactly one
+    issue entry and never rewrites the snapshot."""
     init(repo)
     inv = draft(repo, "2026-03-10", [line("100.00")])
-    first = send(sales, inv["id"])
-    again = send(sales, inv["id"])
-    assert again["number"] == first["number"] and again["issued"] == first["issued"]
+    first = sales.finalize("invoices", inv["id"])
+    again = sales.finalize("invoices", inv["id"])
+    assert first["number"] and again["number"] == first["number"] and again["status"] == "final"
+    assert entries(repo) == [] and not repo.get("invoices", inv["id"]).get("issued")
+    sales.update_invoice(BOSS, inv["id"], {**again, "status": "sent"})
+    sent = repo.get("invoices", inv["id"])
+    assert sent["status"] == "sent" and sent["number"] == first["number"] and len(entries(repo)) == 1
+    sales.update_invoice(BOSS, inv["id"], {**sent, "status": "sent"})
+    after = repo.get("invoices", inv["id"])
+    assert after["issued"] == sent["issued"] and after["number"] == first["number"]
     assert len(entries(repo)) == 1
 
 

@@ -939,7 +939,11 @@ class ProcurementService:
         notes = invoice_state.group_by(invoice_state.credit_notes_of(invoices), "corrects_id")
         counted: set[str] = set()
         for inv in invoices:
-            if inv.get("status") in ("draft", "final", "cancelled") or inv.get("kind") == "credit_note":
+            if (
+                not invoice_state.is_issued(inv)
+                or inv.get("status") == "cancelled"
+                or inv.get("kind") == "credit_note"
+            ):
                 continue
             derived = invoice_state.derive(  # paid state is derived from the payment rows (spec 2.3)
                 inv,

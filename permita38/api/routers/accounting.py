@@ -413,7 +413,10 @@ def integrity(user: Read, services: ServicesDep):
 # Write: `invoices` or `accounting` (accountants have the latter), session only for API tokens in v1.
 def _payment_result(services, result: dict) -> dict:
     inv = services.store.get("invoices", result.pop("invoice_id"))
-    return {**result, "invoice": present(models.Document, services.sales.invoice_view(inv))}
+    out = {**result, "invoice": present(models.Document, services.sales.invoice_view(inv))}
+    if isinstance(out.get("credit_note"), dict):
+        out["credit_note"] = present(models.Document, out["credit_note"])
+    return out
 
 
 @payments_router.get("/invoices/{rid}/payments", name="list_payments")
@@ -469,7 +472,7 @@ def settle_discount(
 
 @payments_router.get("/invoices/{rid}/credit-notes", name="list_credit_notes")
 def list_credit_notes(rid: str, user: InvoiceRead, services: ServicesDep) -> list[dict[str, Any]]:
-    return services.credit_notes.list(rid)
+    return present(models.Document, services.credit_notes.list(rid))
 
 
 @payments_router.post(
@@ -480,7 +483,7 @@ def create_credit_note(
 ) -> dict[str, Any]:
     """Issue a storno, partial or write-off credit note (a write-off has no number); snapshot, number and posting in
     one transaction."""
-    return services.credit_notes.create(
+    note = services.credit_notes.create(
         rid,
         credit_kind=body.credit_kind,
         date=body.date,
@@ -488,3 +491,4 @@ def create_credit_note(
         amounts=body.amounts,
         user=user,
     )
+    return present(models.Document, note)

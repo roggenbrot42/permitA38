@@ -422,6 +422,18 @@ def test_api_create_list_and_derived_invoice(boss_client, cust):
     assert boss_client.delete(f"/api/invoices/{note['id']}").status_code == 409
 
 
+def test_api_credit_note_line_money_is_decimal_strings(boss_client, cust):
+    inv = issue(boss_client, cust)
+    r = boss_client.post(url(inv), json={"credit_kind": "storno", "date": "2026-02-06", "reason": "Cancel"})
+    assert r.status_code == 201, r.text
+    created = r.json()["lines"]
+    listed = boss_client.get(url(inv)).json()[0]["lines"]
+    for ln in (*created, *listed):
+        assert ln["amount"] == "1000.00" and ln["price"] == "1000.00", ln  # strings, never 1000.0
+        assert isinstance(ln["qty"], int | float) and not isinstance(ln["qty"], bool)
+    assert created == listed
+
+
 @pytest.mark.parametrize(
     "body",
     [

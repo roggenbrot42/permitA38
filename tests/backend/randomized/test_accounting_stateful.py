@@ -186,11 +186,11 @@ class AccountingMachine(RuleBasedStateMachine):
         return not (self.basis == "eur" and self.vat == "ist")
 
     def mark_sent(self, m: Inv):
-        """final -> sent is the issue event: the snapshot and one ``issue`` posting. It works also when the invoice is
-        dated in a locked month (the late-document rule moves the booking date, no 409): the journal invariant checks it."""
+        """final -> sent is the issue event: the snapshot and one ``issue`` posting. When the invoice is dated in a locked
+        month it is refused with 409 and stays final (alpha9-merge.md 3): the journal invariant checks it."""
         before = len(self.entries())
         r = self.req("PUT", f"/invoices/{m.id}", json={**self.get(m), "status": "sent"})
-        if m.day < self.first_open:  # what the server does today; spec 3 says the late-document rule (open decision)
+        if m.day < self.first_open:  # 409, spec 3: no late-document path for an unsent invoice
             self.refused(r, 409, before, "Mark as sent into a locked month")
             assert self.get(m)["status"] == "final", "a refused Mark as sent must leave the invoice final"
             return
