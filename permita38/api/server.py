@@ -34,6 +34,7 @@ from .routers import (
     incoming_offers,
     numbering,
     planning,
+    po_read,
     receipts,
     records,
     sales,
@@ -88,6 +89,7 @@ def all_routers() -> list:
         document_scans,
         accounting,
         vat,
+        po_read,
     )
     return [router for module in modules for router in module.routers]
 

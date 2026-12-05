@@ -55,7 +55,12 @@ def is_document_guard(g) -> bool:
     )
 
 
-GUARD_MIGRATIONS = ("guards", "project_planning")  # the migrations that create guards
+# the migrations that create guards (reference guards: 0017, except those of order_confirmations, also in 0019)
+GUARD_MIGRATIONS = ("guards", "project_planning", "order_confirmations")
+
+
+def _in_refs_migration(g):
+    return g.kind == "reference" and g.table != "order_confirmations"
 
 
 def refused(code, fn, *args):
@@ -179,10 +184,11 @@ def test_sqlite_migration_file_is_exactly_the_generated_statements(tmp_path):
         for g in GUARDS
         if g.table in ACCOUNTING_TABLES and not is_row_state_guard(g) and not is_closing_guard(g)
     )
-    v1_statements = [s for g in old if g.kind != "reference" for s in d.guard_sql(g)]
-    ref_statements = [s for g in old if g.kind == "reference" for s in d.guard_sql(g)]
+    v1_statements = [s for g in old if not _in_refs_migration(g) for s in d.guard_sql(g)]
+    ref_statements = [s for g in old if _in_refs_migration(g) for s in d.guard_sql(g)]
     assert ref_statements
-    # every guard's SQL is in exactly one migration file: v1 and planner guards in 0016 and 0018, reference guards in 0017
+    # every guard's SQL is in exactly one migration file: v1, planner and order confirmation guards in 0016, 0018 and
+    # 0019, reference guards in 0017 (those of order_confirmations in 0019)
     for s in v1_statements:
         assert s in v1 and s not in refs
     for s in ref_statements:
@@ -218,8 +224,8 @@ def test_native_dialects_cover_every_guard(dialect):
             for s in d.guard_sql(g):
                 assert s in acc_sql and s not in sql and s not in ref_sql
             continue
-        want = ref_sql if g.kind == "reference" else sql
-        other = sql if g.kind == "reference" else ref_sql
+        want = ref_sql if _in_refs_migration(g) else sql
+        other = sql if _in_refs_migration(g) else ref_sql
         for s in d.guard_sql(g):
             assert s in want and s not in other  # exactly one migration file
     assert "CHECK" in sql and "UNIQUE INDEX" in sql

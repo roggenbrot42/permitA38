@@ -27,6 +27,9 @@ EXPECTED = [
     ("entries", "project_id", "projects"),
     ("offers", "project_id", "projects"),
     ("invoices", "project_id", "projects"),
+    ("order_confirmations", "offer_id", "offers"),
+    ("order_confirmations", "customer_id", "customers"),
+    ("order_confirmations", "project_id", "projects"),
     ("tasks", "project_id", "projects"),
     ("expenses", "project_id", "projects"),
     ("incoming_offers", "project_id", "projects"),
@@ -35,6 +38,8 @@ EXPECTED = [
 ]
 # migration 0017 (db-guards-v2.md section 3) holds exactly these; reference guards of later migrations are listed apart
 REF_GUARDS = [g for g in ALL_REF_GUARDS if (g.table, g.columns[0], g.target) in set(EXPECTED)]
+# migration 0017-reference_guards holds the guards that existed then; the order_confirmations ones are in 0019
+OLD_REF_GUARDS = [g for g in REF_GUARDS if g.table != "order_confirmations"]
 LATER_REF_GUARDS = [
     ("journal_entries", "reverses_id", "journal_entries"),
     ("journal_lines", "entry_id", "journal_entries"),
@@ -178,7 +183,7 @@ def test_lookup_indexes_exist_in_the_schema_and_the_database(repo):
 # ------------------------------------------------------------------ (b) migration files and drift
 def reference_statements(dialect_name):
     d = DIALECTS[dialect_name]
-    return [s for g in REF_GUARDS for s in d.guard_sql(g)]
+    return [s for g in OLD_REF_GUARDS for s in d.guard_sql(g)]
 
 
 def test_sqlite_triggers_equal_guard_sql_including_the_delete_side(repo):
@@ -188,7 +193,7 @@ def test_sqlite_triggers_equal_guard_sql_including_the_delete_side(repo):
         want[f"{g.name}_ins"] = norm(ins)
         want[f"{g.name}_upd"] = norm(upd)
         want[f"{g.name}_del"] = norm(dele)
-    assert len(want) == 36
+    assert len(want) == 45  # 12 guards of 0017 and 3 of 0019, three triggers each
     got = {
         name: norm(sql)
         for name, sql in repo.conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")
@@ -326,12 +331,14 @@ def old_db(tmp_path, monkeypatch):
             == 0
         )
         for table, col, target in EXPECTED:
+            if table == "order_confirmations":
+                continue  # the table does not exist before migration 0019
             planted[(table, col)] = old.save(table, build(old, table, col, f"ghost-{table}-{col}"))
         old.close()
     return data, planted
 
 
-@pytest.mark.parametrize(("table", "col", "target"), CASES)
+@pytest.mark.parametrize(("table", "col", "target"), [c for c in CASES if "order_confirmations" not in c.id])
 def test_legacy_dangling_value_stays_writable_but_cannot_be_changed_to_another_missing_one(old_db, table, col, target):
     data, planted = old_db
     repo = SQLiteRepository(data)

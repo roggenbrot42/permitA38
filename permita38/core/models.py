@@ -266,6 +266,9 @@ class Document(Record):
     lines: list[Line] = []
     plan: Plan | None = None
     offer_id: str | None = None
+    po_number: str | None = None
+    po_date: str | None = None
+    po_attachment: str | None = None
     # set only by the document importer
     imported: bool | None = None
     original_number: str | None = None
@@ -295,6 +298,8 @@ class Template(Record):
     show_logo: bool = True
     intro_offer: str | None = None
     outro_offer: str | None = None
+    intro_order_confirmation: str | None = None
+    outro_order_confirmation: str | None = None
     intro_invoice: str | None = None
     outro_invoice: str | None = None
     closing: str | None = None
@@ -866,6 +871,9 @@ class DocumentIn(v.StrictRecord):
     lines: list[LineIn] = Field(default=[], max_length=v.MAX_LINES)
     plan: PlanIn | None = None
     offer_id: v.OptId = None
+    po_number: v.Short | None = None
+    po_date: v.OptDate = None
+    po_attachment: v.OptAttachment = None
 
     @model_validator(mode="before")
     @classmethod
@@ -945,6 +953,8 @@ class TemplateIn(v.StrictRecord):
     show_logo: bool = True
     intro_offer: v.Note | None = None
     outro_offer: v.Note | None = None
+    intro_order_confirmation: v.Note | None = None
+    outro_order_confirmation: v.Note | None = None
     intro_invoice: v.Note | None = None
     outro_invoice: v.Note | None = None
     closing: v.Short | None = None
@@ -2536,6 +2546,7 @@ RECORD_MODELS: dict[str, tuple[type[Record], type[BaseModel]]] = {
     "absences": (Absence, AbsenceIn),
     "offers": (Document, DocumentIn),
     "invoices": (Document, InvoiceIn),
+    "order_confirmations": (Document, DocumentIn),
     "expenses": (Expense, ExpenseIn),
     "templates": (Template, TemplateIn),
 }

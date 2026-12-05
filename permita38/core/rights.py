@@ -121,6 +121,7 @@ COLLECTION_AREA = {
     "contracts": "contracts",
     "absences": "absences",
     "offers": "offers",
+    "order_confirmations": "offers",
     "invoices": "invoices",
     "expenses": "expenses",
     "templates": "templates",
