@@ -69,6 +69,7 @@ class AccountingMachine(RuleBasedStateMachine):
         self.basis = "accrual"
         self.inv: dict[str, Inv] = {}
         self.credit_docs: list[str] = []
+        self.max_numbered = date.min  # the invoice number sequence follows the date order (rule N): no number below it
         self.locked = 0  # months 1..locked of YEAR are locked
         self.seen: set[str] = set()  # journal entries already checked against the locks
 
@@ -141,37 +142,119 @@ class AccountingMachine(RuleBasedStateMachine):
     def create_invoice(self, data, issue_now):
         rates = data.draw(st.lists(st.sampled_from(RATES), min_size=1, max_size=3, unique=True))
         nets = {r: data.draw(NET) for r in rates}
-        day = self.day(data)
+        day = self.day(data, max(JAN1, self.max_numbered) if issue_now else JAN1)
         cust = data.draw(st.sampled_from(self.customers))
         lines = [dict(description="Work", qty=1, price=fmt(n), vat=r) for r, n in nets.items()]
         r = self.req("POST", "/invoices", json={"customer_id": cust, "date": day.isoformat(), "lines": lines})
         assert r.status_code == 200, r.text
         self.inv[r.json()["id"]] = Inv(r.json()["id"], day, nets, cust)
-        if issue_now:
-            self.issue(self.inv[r.json()["id"]])
+        if issue_now and self.finalize_draft(self.inv[r.json()["id"]]):
+            self.mark_sent(self.inv[r.json()["id"]])
 
-    @precondition(lambda self: any(m.draft for m in self.inv.values()))
+    @precondition(lambda self: any(m.stage == "draft" for m in self.inv.values()))
     @rule(data=st.data())
     def finalize(self, data):
-        self.issue(data.draw(st.sampled_from([m for m in self.inv.values() if m.draft])))
+        self.finalize_draft(data.draw(st.sampled_from([m for m in self.inv.values() if m.stage == "draft"])))
 
-    def issue(self, m: Inv):
+    def finalize_draft(self, m: Inv) -> bool:
+        """draft -> final: takes the number, posts nothing and takes no snapshot (alpha9-merge.md 1). The number
+        sequence follows the date order, so a date below the latest number is refused."""
         before = len(self.entries())
         r = self.req("POST", f"/invoices/{m.id}/finalize")
-        if m.day < self.first_open:
-            self.refused(r, 409, before, "finalize in a locked month")
-            assert self.get(m)["status"] == "draft"
+        if m.day < self.max_numbered:
+            self.refused(r, 409, before, "finalize against the date order of the numbers")
+            assert r.json().get("code") == "numbering.date_order", r.text
+            return False
+        assert r.status_code == 200, r.text
+        j = r.json()
+        assert j["status"] == "final" and not j.get("issued"), (j["status"], j.get("issued"))
+        assert len(self.entries()) == before, "finalize booked something"
+        m.stage, m.number = "final", j["number"]
+        self.max_numbered = max(self.max_numbered, m.day)
+        return True
+
+    @precondition(lambda self: any(m.stage == "final" for m in self.inv.values()))
+    @rule(data=st.data())
+    def mark_sent_rule(self, data):
+        self.mark_sent(data.draw(st.sampled_from([m for m in self.inv.values() if m.stage == "final"])))
+
+    def mark_sent(self, m: Inv):
+        """final -> sent is the issue event: the snapshot and one ``issue`` posting. It works also when the invoice is
+        dated in a locked month (the late-document rule moves the booking date, no 409): the journal invariant checks it."""
+        before = len(self.entries())
+        r = self.req("PUT", f"/invoices/{m.id}", json={**self.get(m), "status": "sent"})
+        if m.day < self.first_open:  # what the server does today; spec 3 says the late-document rule (open decision)
+            self.refused(r, 409, before, "Mark as sent into a locked month")
+            assert self.get(m)["status"] == "final", "a refused Mark as sent must leave the invoice final"
             return
         assert r.status_code == 200, r.text
         m.issue()
         j = r.json()
         assert j["status"] == "sent"
+        want = before + (1 if self.basis == "accrual" else 0)  # the issue entry exists only under accrual income
+        assert len(self.entries()) == want, "Mark as sent must book exactly the issue entry"
         m.due_date = j["due_date"]
         issued = j["issued"]
         assert issued["gross"] == fmt(m.G), (issued["gross"], m.G)
         for rate, (net, vat) in m.groups.items():
             g = issued["rates"][str(rate)]
             assert (g["net"], g["vat"], g["gross"]) == (fmt(net), fmt(vat), fmt(net + vat)), (rate, g)
+
+    @precondition(lambda self: any(m.stage == "final" for m in self.inv.values()))
+    @rule(data=st.data(), pay_day=st.integers(0, SPAN))
+    def mark_final_paid(self, data, pay_day):
+        """final -> paid issues first, then books a payment of the open amount dated paid_date, in one transaction."""
+        m = data.draw(st.sampled_from([m for m in self.inv.values() if m.stage == "final"]))
+        day = JAN1 + timedelta(days=pay_day)
+        before = len(self.entries())
+        r = self.req("PUT", f"/invoices/{m.id}", json={**self.get(m), "status": "paid", "paid_date": day.isoformat()})
+        if day < m.day or m.day < self.first_open:
+            self.refused(r, 422 if day < m.day else 409, before, "Mark as paid refused")
+            assert self.get(m)["status"] == "final"
+            return
+        assert r.status_code == 200, r.text
+        m.issue()
+        got = self.get(m)
+        (pay,) = got["payments"]
+        m.pay(pay["id"], day, m.G)
+        assert len(self.entries()) >= before + (2 if self.basis == "accrual" else 1), "issue and payment entries expected"
+        assert got["issued"]["gross"] == fmt(m.G)
+        m.due_date = got["due_date"]
+        self.check_inv(m, got)
+
+    @precondition(lambda self: any(m.stage == "final" for m in self.inv.values()))
+    @rule(data=st.data())
+    def cancel_final(self, data):
+        """final -> cancelled: never issued, no snapshot, no entry; the number stays taken."""
+        m = data.draw(st.sampled_from([m for m in self.inv.values() if m.stage == "final"]))
+        before = len(self.entries())
+        r = self.req("PUT", f"/invoices/{m.id}", json={**self.get(m), "status": "cancelled"})
+        assert r.status_code == 200, r.text
+        j = r.json()
+        assert j["status"] == "cancelled" and j.get("cancelled_unsent") is True and not j.get("issued"), j
+        assert len(self.entries()) == before, "cancelling an unsent invoice booked something"
+        m.stage = "cancelled"
+
+    @precondition(lambda self: self.inv)
+    @rule(data=st.data())
+    def reopen(self, data):
+        """Reopen: 409 for a draft, a final and a posted (issued) invoice; a cancelled-from-final one goes back to final."""
+        m = data.draw(st.sampled_from(list(self.inv.values())))
+        before = len(self.entries())
+        r = self.req("POST", f"/invoices/{m.id}/reopen", json={"reason": "Reason"})
+        if m.stage == "cancelled":
+            assert r.status_code == 200, r.text
+            assert r.json()["status"] == "final" and "cancelled_unsent" not in r.json(), r.json()
+            assert len(self.entries()) == before
+            m.stage = "final"
+        elif m.stage == "issued":  # accounting is initialised from 1 January: every issued invoice is posted
+            self.refused(r, 409, before, "reopen of a posted invoice")
+            assert r.json()["detail"] in (
+                "This invoice is posted. Issue a credit note (storno) instead of reopening it.",
+                "Reverse the payment first: set the status to sent.",
+            ), r.text
+        else:
+            self.refused(r, 409, before, f"reopen of a {m.stage} invoice")
 
     @precondition(lambda self: any(not m.draft for m in self.inv.values()))
     @rule(
@@ -453,8 +536,20 @@ class AccountingMachine(RuleBasedStateMachine):
         if last_day(month) >= TODAY:
             self.refused(r, 422, before, f"lock of month {month}, which has not ended")
             return
-        assert r.status_code == 201, r.text
         new = list(range(self.locked + 1, month + 1))
+        if new:  # the gate (alpha9-merge.md 3): a final invoice not sent yet, dated in a month to lock, blocks it
+            lo, hi = date(YEAR, new[0], 1), last_day(new[-1])
+            finals = sorted((m.day.isoformat(), m.number, m.id) for m in self.inv.values()
+                            if m.stage == "final" and lo <= m.day <= hi)  # fmt: skip
+            if finals:
+                self.refused(r, 409, before, f"lock of month {month} with a final invoice")
+                label = f"{YEAR}-{new[0]:02d}" + (f"..{YEAR}-{new[-1]:02d}" if len(new) > 1 else "")
+                assert r.json()["detail"] == (
+                    f"{len(finals)} finalized invoice(s) not sent are dated in {label}: mark them as sent or cancel them first."
+                ), r.json()
+                assert r.json()["final_invoices"] == [{"id": i, "number": n, "date": d} for d, n, i in finals], r.json()
+                return
+        assert r.status_code == 201, r.text
         assert [row["month"] for row in r.json()] == new, (r.json(), new)
         self.locked = max(self.locked, month)
         assert len(self.entries()) == before, "locking booked something"

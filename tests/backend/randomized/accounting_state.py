@@ -45,7 +45,9 @@ class Inv:
     day: date
     nets: dict[int, int]  # rate -> net cents (one line per rate)
     customer: str
-    draft: bool = True
+    draft: bool = True  # not issued: a draft, a final (numbered, not sent yet) or a cancelled-from-final invoice
+    stage: str = "draft"  # draft | final | cancelled | issued (alpha9-merge.md 1: only Mark as sent issues)
+    number: str | None = None
     label: str = "sent"
     notes: str | None = None
     reference: str | None = None
@@ -83,6 +85,7 @@ class Inv:
 
     def issue(self) -> None:
         self.draft = False
+        self.stage = "issued"
         self.rem = {r: [n, v] for r, (n, v) in self.groups.items()}
 
     # ------------------------------------------------------------ derived fields (spec 2.3)

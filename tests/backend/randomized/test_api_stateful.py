@@ -646,6 +646,13 @@ class ApiMachine(RuleBasedStateMachine):
         return exp
 
     @staticmethod
+    def is_issued(coll, doc) -> bool:
+        """Mirror of ``invoice_state.is_issued`` (alpha9-merge.md 1): only Mark as sent issues an invoice, so in this
+        model (no legacy rows) an invoice is issued exactly when it is ``sent`` or ``paid``. ``draft``, ``final`` and a
+        ``cancelled`` one (it was cancelled from final) are not issued: no snapshot, no posting, no receivable."""
+        return coll == "invoices" and doc["status"] in ("sent", "paid")
+
+    @staticmethod
     def transition_refusal(coll, body, old):
         """Detail of the 409 for a status change of a numbered invoice (draft -> final -> sent/paid/cancelled; back to
         final only via reopen), None when the PUT is allowed. An omitted status keeps the old one."""
@@ -704,6 +711,11 @@ class ApiMachine(RuleBasedStateMachine):
 
     def check_record(self, coll, exp, act):
         assert act["id"] == exp["id"]
+        if coll == "invoices":  # the snapshot exists exactly while the invoice is issued, and it is the frozen one
+            if exp["status"] in ("sent", "paid"):
+                assert dec(act["issued"]["gross"], "gross") == self.frozen[exp["id"]]["gross"], act.get("issued")
+            else:
+                assert not act.get("issued"), (exp["status"], act.get("issued"))
         subset_eq({k: v for k, v in exp.items() if k not in ("id", "created", "updated")}, act)
         for k in OPTIONAL[coll]:
             if k not in exp:
@@ -730,6 +742,10 @@ class ApiMachine(RuleBasedStateMachine):
                 exp["number"] = old["number"]
             if exp.get("date") or old.get("date"):  # a PUT cannot drop the date
                 exp["date"] = exp.get("date") or old.get("date")
+        if coll == "invoices":  # server-owned: a cancelled invoice was cancelled from final, so it was never issued
+            exp.pop("cancelled_unsent", None)
+            if exp["status"] == "cancelled":
+                exp["cancelled_unsent"] = True
         exp.setdefault("template_id", "classic")
         lines = []
         for ln in exp["lines"]:
@@ -1342,7 +1358,7 @@ class ApiMachine(RuleBasedStateMachine):
             return
         s = data.draw(self.actor())
         rid = data.draw(st.sampled_from(list(self.m[coll])))
-        issued = coll == "invoices" and self.m[coll][rid]["status"] not in ("draft", "final")  # TODO spec 1: is_issued
+        issued = self.is_issued(coll, self.m[coll][rid])
         if issued:
             # an issued invoice is frozen (spec 2.1): the body repeats the stored one, with at most the changeable
             # fields (due_date, notes, reference) moved, or one frozen field changed on purpose
@@ -1362,7 +1378,7 @@ class ApiMachine(RuleBasedStateMachine):
     def op_update_doc(self, s, coll, rid, status, paid, fresh=None):
         if coll == "order_confirmations" and self.revives_second_live_oc(self.m[coll][rid], status):
             return  # two live order confirmations of one offer: what the PO routes then do is not specified
-        issued = coll == "invoices" and self.m[coll][rid]["status"] not in ("draft", "final")  # TODO spec 1: is_issued
+        issued = self.is_issued(coll, self.m[coll][rid])
         body = copy.deepcopy(fresh if fresh is not None else self.bodies[rid])
         body.pop("paid_date", None)
         if status is None:
@@ -1380,11 +1396,18 @@ class ApiMachine(RuleBasedStateMachine):
         if self.invalid(coll, body):
             assert r.status_code == 422, (coll, body, r.text)
             return
-        if coll == "invoices" and not issued and status != "draft":  # spec 2.1: a draft only changes through finalize
+        old = self.m[coll][rid]
+        if coll == "invoices" and not old.get("number") and status not in (None, "draft"):
+            # spec 2.1: an unnumbered draft only changes through finalize
             assert r.status_code == 409 and "finalize the draft instead" in r.text, r.text
             return
         if issued:
             self.check_issued_update(rid, body, r)
+            return
+        if coll == "invoices" and old["status"] == "cancelled" and status in ("sent", "paid"):
+            return  # a cancelled (never issued) invoice goes back to final only via reopen: see the open decision
+        if coll == "invoices" and old["status"] == "final" and status in ("sent", "paid"):
+            self.check_issue_from_final(rid, body, r, days)
             return
         if self.unknown_project(body, self.m[coll][rid]):
             self.assert_unknown_project(r)
@@ -1410,6 +1433,43 @@ class ApiMachine(RuleBasedStateMachine):
         self.check_record(coll, exp, r.json())
         self.m[coll][rid], self.bodies[rid] = exp, body
         self.dirty.add(coll)
+
+    def check_issue_from_final(self, rid, body, r, days):
+        """PUT ``sent`` / ``paid`` on a ``final`` invoice is Mark as sent (alpha9-merge.md 1): the edits go through the
+        normal write rules first (as ``final``), then the snapshot is taken from the document as it is now and, for
+        ``paid``, a payment of the open amount dated ``paid_date`` is booked."""
+        old = self.m["invoices"][rid]
+        want_paid = body["status"] == "paid"
+        as_final = {k: v for k, v in body.items() if k != "paid_date"} | {"status": "final"}
+        day = body.get("date") or old["date"]
+        if want_paid and (body["paid_date"] < day or body["paid_date"] > date.today().isoformat()):
+            assert r.status_code == 422, (body["paid_date"], day, r.status_code, r.text)
+            return
+        if self.unknown_project(as_final, old):
+            self.assert_unknown_project(r)
+            return
+        if self.internal_conflict("invoices", as_final, old):
+            self.assert_refused_internal(r)
+            return
+        if self.mismatch("invoices", as_final, old):
+            self.assert_refused_by_rule(r)
+            return
+        if (refusal := self.status_refusal("invoices", as_final)) is not None:
+            assert (r.status_code, r.json()) == (422, {"detail": refusal}), r.text
+            return
+        assert r.status_code == 200, (body.get("status"), r.status_code, r.text)
+        exp = self.doc_expected("invoices", as_final, old) | {"id": rid}
+        settle_default_date(exp, r.json(), days)
+        exp["status"] = "sent"
+        exp.setdefault("paid_date", None)  # the key is always present on an issued invoice
+        totals = oracle.doc_totals(exp, self.settings["kleinunternehmer"])
+        self.frozen[rid] = totals  # the snapshot is taken now, from the document as it stands after the edit
+        if want_paid and totals["gross"] != 0:  # nothing open: no payment, the status stays
+            exp["status"], exp["paid_date"] = "paid", body["paid_date"]
+        self.check_record("invoices", exp, r.json())
+        self.m["invoices"][rid] = exp
+        self.bodies[rid] = {k: v for k, v in as_final.items() if k != "status"} | {"status": exp["status"]}
+        self.dirty.add("invoices")
 
     def check_issued_update(self, rid, body, r):
         """PUT of an issued invoice (spec 2.1, 2.2): only due_date / notes / reference move; a legacy ``paid`` request
@@ -1500,8 +1560,9 @@ class ApiMachine(RuleBasedStateMachine):
         if new["status"] == "draft":
             new["status"] = "sent" if coll == "offers" else "final"  # a finalized invoice is not sent yet
         if coll == "invoices":
-            self.frozen.setdefault(rid, oracle.doc_totals(new, self.settings["kleinunternehmer"]))
-            new.setdefault("paid_date", None)  # the key is always present on an issued invoice
+            # no snapshot here (alpha9-merge.md 1): Mark as sent takes it, see check_issue_from_final
+            if self.is_issued(coll, new):
+                new.setdefault("paid_date", None)  # the key is always present on an issued invoice
             new.setdefault("due_date", (base + timedelta(days=14)).isoformat())
         elif coll == "offers":
             new.setdefault("valid_until", (base + timedelta(days=30)).isoformat())
@@ -1509,6 +1570,39 @@ class ApiMachine(RuleBasedStateMachine):
         self.m[coll][rid] = new
         self.bodies[rid] = {**self.bodies[rid], "status": new["status"]}
         self.dirty.add(coll)
+
+    @precondition(lambda self: any(i["status"] == "final" for i in self.m["invoices"].values()))
+    @rule(data=st.data(), status=st.sampled_from(["sent", "sent", "paid", "cancelled"]), paid=DATES)
+    def mark_final_invoice(self, data, status, paid):
+        """Mark as sent / sent-and-paid / cancel a ``final`` invoice as stored: sent and paid issue it (snapshot taken
+        now), cancelled never issues it (alpha9-merge.md 1)."""
+        self.tick()
+        s = data.draw(self.actor())
+        rid = data.draw(st.sampled_from([k for k, i in self.m["invoices"].items() if i["status"] == "final"]))
+        self.op_update_doc(s, "invoices", rid, status, paid)
+
+    @precondition(lambda self: self.m["invoices"])
+    @rule(data=st.data(), what=st.sampled_from(["payment", "storno", "partial", "write_off", "settle"]))
+    def money_on_unsent_invoice(self, data, what):
+        """Payments, credit notes, write-offs and settle-discount need an issued invoice: on a draft, final or
+        cancelled one they are 409 ``The invoice is not sent yet. Mark it as sent first.`` and change nothing."""
+        self.tick()
+        open_ids = [k for k, i in self.m["invoices"].items() if not self.is_issued("invoices", i)]
+        if not open_ids:
+            return
+        rid = data.draw(st.sampled_from(open_ids))
+        boss, day = self._boss(), date.today().isoformat()
+        if what == "payment":
+            r = self.call("POST", f"/invoices/{rid}/payments", boss, json={"date": day, "amount": "1.00"})
+        elif what == "settle":
+            r = self.call("POST", f"/invoices/{rid}/settle-discount", boss, json={"date": day, "amount_paid": "1.00"})
+        else:
+            body = {"credit_kind": what, "date": day, "reason": "test"}
+            if what == "partial":
+                body["amounts"] = {"19": "1.00"}
+            r = self.call("POST", f"/invoices/{rid}/credit-notes", boss, json=body)
+        assert (r.status_code, r.json()) == (409, {"detail": "The invoice is not sent yet. Mark it as sent first."}), (
+            what, self.m["invoices"][rid]["status"], r.status_code, r.text)
 
     @precondition(lambda self: self.m["invoices"])
     @rule(
@@ -1550,6 +1644,8 @@ class ApiMachine(RuleBasedStateMachine):
             return
         assert r.status_code == 200, r.text
         new = {**inv, "status": "final"}  # number, date and every other field stay
+        new.pop("cancelled_unsent", None)  # reopen clears the marker and (not posted) drops the snapshot
+        self.frozen.pop(rid, None)
         self.check_record("invoices", new, r.json())
         self.m["invoices"][rid] = new
         self.bodies[rid] = {**self.bodies[rid], "status": "final"}
