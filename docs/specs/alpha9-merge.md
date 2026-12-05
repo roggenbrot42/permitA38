@@ -77,10 +77,13 @@ ZM reports are gated the same way, because an EU-service invoice in `final` is n
 start, using the same message and body: such an invoice would become a pre-start event after the start. The review
 list shows them so the user can mark them sent or cancel them first.
 
-**Mark as sent into a locked period.** The gates make this impossible for new data. It can still happen with legacy
-data, such as a numbered `draft` written by an older version into a month that is now locked. In that case the
-normal late-document rule applies (`accounting.md` sections 7 and 11): the booking date is the first open day, and
-the VAT date moves to the first open day. No new 409.
+**Mark as sent into a locked period** is refused with **409** (the existing issue-posting lock check): a `final`
+invoice stays editable, so its date can be moved into a locked month after the lock. The user moves the date to an
+open month or cancels the invoice. There is no late-document path for an unsent invoice (architect decision
+2026-12-05; replaces the late-document wording of the first version).
+
+**A `cancelled` invoice that was never issued** (`cancelled_unsent`) cannot be set to `sent`, `paid` or any other
+status by a PUT: **409** `The invoice is cancelled. Reopen it first.` Only reopen brings it back (to `final`).
 
 alpha.9's warning banners and the check-db warning `invoice.final_past_period` stay. With accounting initialised, the
 banners use the year's VAT frequency instead of the calendar month. This is optional in this merge; when it is not
