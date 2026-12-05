@@ -13,7 +13,15 @@ migrations).
 * `draft` and `final` invoices are never issued. A legacy numbered `draft` (R1.3) counts as `final`.
 * **Legacy data** (written before 0.5, no snapshot): a `sent`/`paid` invoice without a snapshot counts as issued
   (`credit-notes-payments.md` 2.3, legacy read rule); its snapshot is taken at the initialisation. A `cancelled`
-  invoice without a snapshot does not (it goes to the review list, E24).
+  invoice without a snapshot is ambiguous: written before 0.5 it was issued; cancelled from `final` it never was.
+  * **`final` → `cancelled`** stores the server-owned marker `cancelled_unsent: true` on the invoice (clients cannot
+    set or clear it; reopen removes it).
+  * The **initialisation** takes the snapshots of legacy `sent`/`paid` invoices **and** of `cancelled` invoices
+    without a snapshot and without the marker **before** the review resolutions run, so the storno of an unpaid
+    legacy cancelled invoice (E24) acts on an issued invoice. A `cancelled` invoice with the marker gets no
+    snapshot, no entry and no storno.
+  * An invoice cancelled from `final` under 0.4.0-alpha.9 has no marker and is treated as legacy: it gets its
+    snapshot and the automatic storno, which nets to zero. The review list names it, so the user sees it.
 * One helper, `invoice_state.is_issued(inv)`, decides "issued" everywhere. It replaces every `status != "draft"`
   style check in `core/service/`, `core/accounting/`, the initialisation, `finance_journal`, the DATEV export, the
   UStVA/ZM drill-down and the stateful model. The implementer greps for them; the reviewer greps again.
