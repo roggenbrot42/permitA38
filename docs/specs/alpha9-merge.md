@@ -136,3 +136,38 @@ and `0023-year_closing_hash`, so the ordinals stay unique. Their ids stay. Tests
 * The stateful model learns: posting at mark sent; reopen refused when posted; the gates.
 * Migrations: the chain is valid (one head), and a migrated database equals `schema.py`.
 * Order confirmations: money guards are green, and the randomized API models are updated.
+
+## 8. Review decisions (architect, 2026-12-05, after the Full review of c0475d46)
+
+1. **One definition of "issued".** `invoice_state.is_issued(inv)`: the invoice has an `issued` snapshot, **or** it
+   has none and its status is `sent`, `paid` or `cancelled` without the `cancelled_unsent` marker (legacy data). A
+   credit note counts by its own snapshot. The initialisation, `integrity.py`, `calc.py`, `procurement.py` and the
+   other status lists use the helper. (The planner's "not invoiced" list stays as alpha.9 has it.) A PUT to `sent` on
+   a legacy cancelled invoice is therefore refused like any status change of an issued invoice.
+2. **Reopen.**
+   * A credit note (any `credit_kind`, `kind: credit_note`) can never be reopened: **409** `A credit note cannot be
+     reopened.`
+   * Once accounting is initialised (an accounting start is set), an issued invoice is refused with the posted
+     message, whether or not it has an `issue` entry (EÜR/Ist, small business, zero invoices, pre-start invoices
+     with an opening item).
+   * Before initialisation the section 2 rules stay (no payments, no credit notes; the snapshot is removed).
+3. **Mark as sent checks the invoice again**: the same preconditions as finalize (a customer, at least one line, the
+   other finalize checks). The `paid_date` checks are one shared helper for the final → paid path and the issued
+   path.
+4. **An invoice dated before the accounting start, sent after the initialisation,** gets its pre-start baseline at
+   once (`OpeningItemService.sync_invoice`, the "late pre-start event" rule of `accounting.md` section 16) in the
+   same transaction, and a check-db sanity warning `invoice.issued_before_start_late` that its VAT belongs to a
+   period outside the app.
+5. **The gates use the invoice date or the performance date** (the later of `service_to` / `service_date` if
+   present, else the invoice date): an invoice blocks a period when either date lies in it. This covers Soll
+   taxation, where the VAT follows the performance, and the ZM quarter.
+6. **The automatic storno of a legacy cancelled invoice at the initialisation** carries, per rate, the VAT date of
+   the issue it reverses (the performance date), not its own date, so the issue and the storno fall into the same
+   VAT period and net to zero there. The review list shows each such invoice (an information item, no question).
+   Real credit notes keep their own date (§ 17 UStG). Adviser question TA-52.
+7. **The init 409 names the invoices**: the web shows number and date of every entry of `final_invoices`; `check()`
+   lists them as review items.
+8. Smaller: the importer finalizes and issues in **one** transaction; the credit-note create response returns money
+   as decimal strings; the lock preview may return the gate 409 (accepted); the ZM gate blocks on every unsent
+   invoice in the quarter (conservative, accepted); a date edit into an already locked month is refused only at
+   Mark as sent (accepted, section 3).
