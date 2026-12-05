@@ -1,5 +1,5 @@
 -- migration: 0aacb7a9
--- requires: 7ca84bdc
+-- requires: cfee8235
 -- permitA38 migration: accounting-journal (postgresql)
 
 -- accounting journal (docs/specs/accounting.md sections 7 and 8.1): internal tables, append-only journal
