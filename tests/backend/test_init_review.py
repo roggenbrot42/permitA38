@@ -283,6 +283,21 @@ def test_unpaid_cancelled_invoice_gets_its_storno_without_a_question(repo):
 
 
 @uses_none_filed
+def test_cancelled_unsent_invoice_posts_nothing(repo):
+    """Cancelled from final (marker): never issued, so no snapshot, no entry, no storno, not on the review list."""
+    cu = customer(repo)
+    repo.save("invoices", dict(id="cxlunsent", customer_id=cu["id"], date="2026-02-03", number="R-5", status="cancelled",
+                               cancelled_unsent=True, lines=[line("100", "19")]))  # fmt: skip
+    svc = AccountingInitService(repo)
+    assert svc.check(PARAMS, TODAY) == []
+    counts = svc.run(PARAMS, BOSS, TODAY).counts
+    assert "migrated_cancellation" not in counts and counts.get("snapshots", 0) == 0
+    assert "issued" not in repo.get("invoices", "cxlunsent")
+    assert repo.find("invoices", corrects_id="cxlunsent") == []
+    assert JournalService(repo).entries(2026, limit=500) == []
+
+
+@uses_none_filed
 def test_a_return_outside_the_ended_periods_is_422(repo):
     for year, no in ((2026, 6), (2025, 12)):  # June has not ended; December lies before the start
         r = models.ExternalReturnIn(year=year, kind="month", no=no, kz83="1.00", filed_on="2026-06-01")

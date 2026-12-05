@@ -165,3 +165,28 @@ def test_reopen_of_a_final_to_cancelled_invoice_is_allowed(repo, sales):
     assert out["status"] == "final"
     (log,) = repo.find("numbering_log", action="reopen")
     assert log["before"] == {"number": inv["number"], "status": "cancelled"}
+
+
+def test_final_to_cancelled_stores_the_server_owned_marker(repo, sales):
+    inv = a1_final(repo, sales)
+    assert "cancelled_unsent" not in repo.get("invoices", inv["id"])
+    sales.update_invoice(BOSS, inv["id"], {**inv, "status": "cancelled"})
+    assert repo.get("invoices", inv["id"])["cancelled_unsent"] is True
+
+
+def test_a_client_cannot_set_or_clear_the_cancelled_unsent_marker(repo, sales):
+    inv = a1_final(repo, sales)
+    sales.update_invoice(BOSS, inv["id"], {**inv, "cancelled_unsent": True})  # still final: not stored
+    assert "cancelled_unsent" not in repo.get("invoices", inv["id"])
+    sales.update_invoice(BOSS, inv["id"], {**inv, "status": "cancelled", "cancelled_unsent": False})
+    stored = repo.get("invoices", inv["id"])
+    assert stored["cancelled_unsent"] is True
+    sales.update_invoice(BOSS, inv["id"], {**stored, "cancelled_unsent": False, "notes": "x"})
+    assert repo.get("invoices", inv["id"])["cancelled_unsent"] is True
+
+
+def test_reopen_removes_the_cancelled_unsent_marker(repo, sales):
+    inv = a1_final(repo, sales)
+    sales.update_invoice(BOSS, inv["id"], {**inv, "status": "cancelled"})
+    sales.reopen_invoice(inv["id"], "cancelled by mistake")
+    assert "cancelled_unsent" not in repo.get("invoices", inv["id"])

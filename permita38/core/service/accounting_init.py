@@ -142,6 +142,7 @@ def _issued(row: Mapping[str, Any]) -> bool:
     return (
         not _is_credit(row)
         and str(row.get("status") or "draft") not in ("draft", "final")
+        and not (row.get("status") == "cancelled" and row.get("cancelled_unsent"))  # cancelled from final: never issued
         and _day(row.get("date")) is not None
     )
 
@@ -340,6 +341,8 @@ class AccountingInitService:
                 raise ServiceError(422, "Opening balances exist only under the accrual basis")
             # the answers change records and issue credit notes while accounting is not initialised yet: recorded,
             # not posted; the replay posts them
+            # the snapshots first: the storno of an unpaid legacy cancelled invoice acts on an issued invoice
+            snapshots = self._snapshots(start)
             counts: dict[str, int] = dict(applier.apply(review, answers, user, start))
             cancelled = self._unpaid_cancelled(start, review)
             if cancelled:
@@ -363,7 +366,7 @@ class AccountingInitService:
                 self.tax_bookings.opening_balances(start.year, balances, user)
                 counts["opening_entry"] = 1
             self._open_years(start, max((r.year for r in filed), default=start.year))
-            counts["snapshots"] = self._snapshots(start)
+            counts["snapshots"] = snapshots
             counts.update(self._opening_items(start, user))
             for kind, n in self._replay(start, user).items():
                 counts[kind] = n

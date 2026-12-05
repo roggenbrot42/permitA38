@@ -18,7 +18,7 @@ from .payments import PaymentService, gross_cents_of
 from .planner.service import PlannerService
 from .postings import IssuePostingService, build_snapshot
 from .project_customer import check_billable_project, check_project_customer, project_kind
-from .records import _IMPORT_FIELDS, RESPONSE_ONLY, RecordService, _valid_id
+from .records import _IMPORT_FIELDS, CANCELLED_UNSENT, RESPONSE_ONLY, RecordService, _valid_id
 
 FROZEN_MESSAGE = "The invoice is issued and cannot be changed; issue a credit note"
 REVERSE_MESSAGE = "The invoice is paid; reverse the payment instead"
@@ -29,7 +29,16 @@ POSTED_MESSAGE = "This invoice is posted. Issue a credit note (storno) instead o
 # docs/specs/credit-notes-payments.md 2.1: the only fields of an issued invoice a PUT may change
 _CHANGEABLE = ("due_date", "notes", "reference")
 _LABELS = ("sent", "accepted", "rejected")
-_SERVER_OWNED = {"id", "created", "updated", "number", *_IMPORT_FIELDS, *RESPONSE_ONLY, *INTERNAL_DOCUMENT_FIELDS}
+_SERVER_OWNED = {
+    "id",
+    "created",
+    "updated",
+    "number",
+    CANCELLED_UNSENT,
+    *_IMPORT_FIELDS,
+    *RESPONSE_ONLY,
+    *INTERNAL_DOCUMENT_FIELDS,
+}
 
 
 def _canon(value: Any) -> Any:
@@ -344,6 +353,7 @@ class SalesService:
                 raise ServiceError(409, "The invoice has payments or credit notes; reverse them first.")
             was_issued = invoice_state.is_issued(doc)
             doc["status"] = "final"
+            doc.pop(CANCELLED_UNSENT, None)
             doc.pop("issued", None)  # the only write that clears the snapshot (issued, not posted)
             saved = self.store.save("invoices", doc)
             before: dict[str, Any] = {"number": doc["number"], "status": status}

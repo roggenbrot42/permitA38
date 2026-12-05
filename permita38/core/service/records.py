@@ -29,6 +29,7 @@ OWN_COLLECTIONS = {"entries", "absences"}
 VIEW_COLLECTIONS = {"projects", "tasks"}
 
 #: fields that only exist in responses
+CANCELLED_UNSENT = "cancelled_unsent"
 RESPONSE_ONLY = ("sanity_warnings", "planning_warnings", WARNINGS_KEY)
 
 
@@ -437,6 +438,16 @@ class RecordService:
                 if err:
                     raise err
 
+    @staticmethod
+    def _cancelled_unsent(doc: dict, old: dict) -> None:
+        """The server-owned marker ``cancelled_unsent`` (docs/specs/alpha9-merge.md 1): a ``final`` invoice that is
+        cancelled was never issued. A client can neither set nor clear it."""
+        doc.pop(CANCELLED_UNSENT, None)
+        if doc.get("status") == "cancelled" and (
+            old.get(CANCELLED_UNSENT) or (old.get("status") or "draft") in ("draft", "final")
+        ):
+            doc[CANCELLED_UNSENT] = True
+
     def prepare_document(self, doc: dict, old: dict | None, coll: str = "invoices") -> dict:
         st = effective_settings(self.store.settings())
         if coll == "offers" and doc.get("status") == "final":
@@ -454,6 +465,8 @@ class RecordService:
             for k in _IMPORT_FIELDS:
                 if k in old:
                     doc[k] = old[k]
+            if coll == "invoices":
+                self._cancelled_unsent(doc, old)
             if coll == "offers":  # the PO is owned by POST /offers/{id}/order
                 for k in ("po_number", "po_date", "po_attachment"):
                     doc.pop(k, None)
@@ -463,6 +476,7 @@ class RecordService:
         else:
             doc["status"] = "draft"
             doc.pop("number", None)
+            doc.pop(CANCELLED_UNSENT, None)
             if coll == "offers":  # the PO is owned by POST /offers/{id}/order, also on create
                 for k in ("po_number", "po_date", "po_attachment"):
                     doc.pop(k, None)
