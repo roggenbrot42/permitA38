@@ -25,10 +25,17 @@ D = Decimal
 BASES = [("eur", "soll"), ("accrual", "soll"), ("eur", "ist")]
 
 
+def issue_invoice(sales, ident):
+    """Finalize (number, status final), then Mark as sent: the issue event (snapshot + issue entry)."""
+    inv = sales.finalize("invoices", ident)
+    sales.update_invoice(BOSS, ident, {**inv, "status": "sent"})
+    return sales.store.get("invoices", ident)
+
+
 def invoice(repo, sales, ident, day, net, vat, number):
     cust = customer(repo)
     repo.save("invoices", dict(id=ident, customer_id=cust["id"], date=day, number=number, lines=[line(net, vat)]))
-    return sales.finalize("invoices", ident)
+    return issue_invoice(sales, ident)
 
 
 def expense(repo, **raw):

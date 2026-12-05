@@ -40,6 +40,13 @@ BOSS = {"id": "u1x000", "role": "boss"}
 ACCOUNTING = ("journal.", "accounting.")
 
 
+def issue_invoice(sales, ident):
+    """Finalize (number, status final), then Mark as sent: the issue event (snapshot + issue entry)."""
+    inv = sales.finalize("invoices", ident)
+    sales.update_invoice(BOSS, ident, {**inv, "status": "sent"})
+    return sales.store.get("invoices", ident)
+
+
 def codes(repo, *prefixes):
     return sorted((f.code, f.id) for f in IntegrityService(repo).run(prefixes or ACCOUNTING))
 
@@ -63,7 +70,7 @@ def books(repo, sales):
     init(repo)
     cust = customer(repo)
     inv = draft(repo, "2026-03-10", [line("100.00")], customer=cust)
-    sales.finalize("invoices", inv["id"])
+    issue_invoice(sales, inv["id"])
     inv = repo.get("invoices", inv["id"])
     sales.payments.today = lambda: date(2026, 12, 31)
     pay = sales.payments.record(inv["id"], date="2026-03-20", amount=Decimal("119"), kind="payment", user=BOSS)
@@ -172,7 +179,7 @@ def test_an_invoice_before_the_start_is_not_reported(repo, books):
 def test_an_invoice_with_a_snapshot_but_no_issue_entry(repo, sales):
     cust = customer(repo)
     inv = draft(repo, "2026-03-10", [line("100.00")], customer=cust)
-    sales.finalize("invoices", inv["id"])  # accounting is not on yet: snapshot, no entry
+    issue_invoice(sales, inv["id"])  # accounting is not on yet: snapshot, no entry
     init(repo)
     assert codes(repo) == [("accounting.invoice_no_entry", inv["id"])]
 
@@ -181,7 +188,7 @@ def test_an_invoice_that_posts_nothing_is_not_reported(repo, sales):
     init(repo, income="eur", vat="soll", small_business=True)  # I6: no issue entry
     cust = customer(repo)
     inv = draft(repo, "2026-03-10", [line("100.00", None)], customer=cust, tax_treatment="small_business")
-    sales.finalize("invoices", inv["id"])
+    issue_invoice(sales, inv["id"])
     assert JournalService(repo).entries(2026) == []
     assert codes(repo) == []
 
@@ -329,7 +336,7 @@ def test_a_closed_eur_year_is_clean(repo, sales):
 def test_a_write_off_and_its_reversal_are_clean(repo, sales):
     init(repo)
     sales.payments.today = lambda: date(2026, 12, 31)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = issue_invoice(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     cn = CreditNoteService(repo, sales.postings.journal, sales.payments)
     cn.create(inv["id"], credit_kind="write_off", date="2026-03-06", reason="Lost", user=BOSS)
     sales.payments.record(inv["id"], date="2026-03-10", amount=Decimal("119.00"), kind="payment", user=BOSS)

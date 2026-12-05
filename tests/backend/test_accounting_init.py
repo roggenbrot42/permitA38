@@ -41,6 +41,13 @@ RC_RAW = {"date": "2026-03-01", "net": 100.0, "vat": 0.0, "category": "software"
 pytestmark = pytest.mark.usefixtures("none_filed")  # every ended period needs an answer (step 5b)
 
 
+def issue_invoice(sales, ident):
+    """Finalize (number, status final), then Mark as sent: the issue event (snapshot + issue entry)."""
+    inv = sales.finalize("invoices", ident)
+    sales.update_invoice(BOSS, ident, {**inv, "status": "sent"})
+    return sales.store.get("invoices", ident)
+
+
 def all_entries(repo) -> list:
     out: list = []
     for year in (2025, 2026, 2027):
@@ -78,7 +85,7 @@ class World:
         self.repo.save(
             "invoices", dict(id=ident, customer_id=self.cust["id"], date=day, number=number, lines=[line(net, vat)])
         )
-        return self.sales.finalize("invoices", ident)
+        return issue_invoice(self.sales, ident)
 
     def a(self):  # 1190.00
         self.invoice("inva00a", "2026-02-10", "1000", "19", "R-A")
@@ -502,3 +509,17 @@ def test_api_refusal_carries_the_review_list(app, clients):
     assert [x["id"] for x in got["review"]] == ["rcnosup1"]
     bad = clients["accountant"].get("/api/accounting/init/review", params={"chart": "skr99"})
     assert bad.status_code == 422
+
+
+def test_init_succeeds_after_the_blocking_final_invoice_is_cancelled(repo, sales):
+    cu = customer(repo)
+    repo.save("invoices", dict(id="invfin01", customer_id=cu["id"], date="2025-11-10", lines=[line("100", "19")]))
+    sales.finalize("invoices", "invfin01")  # numbered, status final, never sent
+    with pytest.raises(ServiceError) as err:
+        AccountingInitService(repo).run(PARAMS, BOSS)
+    assert err.value.status == 409
+    assert [r["id"] for r in err.value.body["final_invoices"]] == ["invfin01"]
+    assert ACCOUNTING_START_KEY not in repo.settings()
+    repo.save("invoices", {**repo.get("invoices", "invfin01"), "status": "cancelled"})
+    AccountingInitService(repo).run(PARAMS, BOSS)
+    assert repo.settings()[ACCOUNTING_START_KEY] == "2026-01-01"
