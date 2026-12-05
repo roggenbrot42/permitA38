@@ -34,7 +34,7 @@ unchanged value of a frozen field is not a change (old clients PUT whole records
 * `PUT` with `status: "paid"` and `paid_date` on an invoice with an open amount > 0 → creates one payment of the
   **open amount** dated `paid_date` (method `bank`, note "recorded as paid"), returns 200 with the updated invoice.
 * Same request when the open amount is already 0 → no-op, 200.
-* `status: "paid"` without `paid_date` → 422.
+* `status: "paid"` without `paid_date` → the same payment, dated today (alpha9-merge.md sections 1 and 6; was 422 before the alpha.9 merge).
 * `status` from `paid` back to `sent`/`accepted` → 409 "reverse the payment instead", except for a legacy virtual
   payment (2.3), which it reverses.
 * `paid_date` alone changed on a paid invoice → 409.
