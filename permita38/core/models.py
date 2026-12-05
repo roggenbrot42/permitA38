@@ -442,6 +442,8 @@ class Settings(BaseModel):
     credit_note_reset: str = "yearly"
     invoice_reset: str = "yearly"  # never | yearly | monthly (see core/numbering.py)
     offer_reset: str = "yearly"
+    order_confirmation_pattern: str = "AB-{year}-{n:04d}"
+    order_confirmation_reset: str = "yearly"
     numbering_shared: bool = False  # invoices and offers share one sequence
     planning_min_rate: v.UnitPrice = 0
     planning_default_win_probability: float = 100
@@ -847,6 +849,15 @@ class ReopenIn(v.CheckedBody):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
+class OrderIn(v.CheckedBody):
+    """The customer's purchase order (PO) recorded on an offer."""
+
+    model_config = ConfigDict(extra="forbid")
+    po_number: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    po_date: v.ISODate
+    po_attachment: v.OptAttachment = None
+
+
 class DocumentIn(v.StrictRecord):
     """An offer or an invoice."""
 
@@ -1127,6 +1138,8 @@ class SettingsIn(v.StrictRecord):
     credit_note_reset: Literal["never", "yearly", "monthly"] = "yearly"
     invoice_reset: Literal["never", "yearly", "monthly"] = "yearly"
     offer_reset: Literal["never", "yearly", "monthly"] = "yearly"
+    order_confirmation_pattern: Annotated[str, StringConstraints(max_length=100)] = "AB-{year}-{n:04d}"
+    order_confirmation_reset: Literal["never", "yearly", "monthly"] = "yearly"
     numbering_shared: bool = False
     planning_min_rate: v.Rate = 0
     planning_default_win_probability: v.Percent = 100
@@ -1157,7 +1170,7 @@ class SettingsIn(v.StrictRecord):
             raise ValueError("is not a German federal state code")
         return value
 
-    @field_validator("invoice_pattern", "offer_pattern", "credit_note_pattern")
+    @field_validator("invoice_pattern", "offer_pattern", "credit_note_pattern", "order_confirmation_pattern")
     @classmethod
     def _numbering_pattern(cls, value: str) -> str:
         try:

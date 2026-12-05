@@ -880,6 +880,7 @@ def test_exported_collections_and_excluded_tables_are_pinned():
         "plan_scenarios",
         "offers",
         "invoices",
+        "order_confirmations",
         "expenses",
         "suppliers",
         "incoming_offers",

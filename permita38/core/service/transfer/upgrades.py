@@ -16,11 +16,11 @@ def _roles(records: Records) -> None:
             user["role"] = "employee"
 
 
-_PROJECT_REFS = ("offers", "contracts", "invoices")
+_PROJECT_REFS = ("offers", "contracts", "invoices", "order_confirmations")
 
 
 def referenced_project_ids(records: Records) -> set[str]:
-    """Ids of the projects that an offer, contract or invoice of ``records`` points to."""
+    """Ids of the projects that an offer, order confirmation, contract or invoice of ``records`` points to."""
     return {r["project_id"] for coll in _PROJECT_REFS for r in records.get(coll, []) if r.get("project_id")}
 
 
@@ -66,6 +66,7 @@ NO_UPGRADE_NEEDED: dict[str, str] = {
     "c41e7d90": "0007-calendars: adds tables and columns",
     "d8a69cde": "0008-expense_lines: adds a column; absent means no lines",
     "9897dd11": "0009-trips: adds a table",
+    "cfee8235": "0019-order_confirmations: adds a table and PO columns; absent means no order confirmations, no PO",
     "c8af1eca": "0010-api_tokens: adds tables that are never exported",
     "72306069": "0011-allocations: adds a table; without rows every person is entirely unassigned",
     "c6d8d0be": "0012-suppliers: adds tables and nullable expense columns; absent means no supplier",

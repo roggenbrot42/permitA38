@@ -13,7 +13,7 @@ from permita38.core import models, rights
 from permita38.core.service.sanity import CHECKED
 
 # collections whose saved records also return non-blocking planning warnings (never stored)
-WARNED = ("projects", "contracts", "offers", "invoices")
+WARNED = ("projects", "contracts", "offers", "order_confirmations", "invoices")
 
 
 def _result(model: type[models.Record]) -> type[models.Record]:

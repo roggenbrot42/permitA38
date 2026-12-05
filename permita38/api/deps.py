@@ -170,7 +170,11 @@ def log_duplicate_numbers(store: Repository) -> None:
     """One ERROR line naming duplicate invoice/offer numbers (only possible in data written before the database
     guards). Numbers only; never fails the startup."""
     try:
-        ctx = Ctx(store, effective_settings(store.settings()), {c: store.list(c) for c in ("invoices", "offers")})
+        ctx = Ctx(
+            store,
+            effective_settings(store.settings()),
+            {c: store.list(c) for c in ("invoices", "offers", "order_confirmations")},
+        )
         numbers: set[str] = set()
         for f in rule_numbering_duplicates(ctx):
             if f.code != "numbering.duplicate":

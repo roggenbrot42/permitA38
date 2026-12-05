@@ -92,6 +92,9 @@ ATTACHMENT_COLUMNS = (
     ("expenses", "attachment"),
     ("invoices", "original_pdf"),
     ("offers", "original_pdf"),
+    ("offers", "po_attachment"),
+    ("order_confirmations", "original_pdf"),
+    ("order_confirmations", "po_attachment"),
     ("incoming_offers", "attachment"),
     ("receipt_scans", "attachment"),
     ("document_scans", "attachment"),
@@ -598,7 +601,8 @@ def _numbering(plan: Plan, today: date) -> None:
     service = NumberingService(cast(Repository, _PlanStore(plan)), clock=lambda: today)
     sequences = plan.records.get("number_sequences", [])
     out: dict = {}
-    for key, short in (("invoices", "invoice"), ("offers", "offer")):
+    # order confirmations have their own counter (never shared); a build without that numbering type skips it
+    for key, short in (("invoices", "invoice"), ("offers", "offer"), ("order_confirmations", "order_confirmation")):
         try:
             cfg = service.config(short)
             pattern = parse_pattern(cfg.pattern, strict=False)

@@ -8,7 +8,7 @@ from permita38.api import money_out
 from permita38.api.deps import Needs, ServicesDep, SessionOnly
 from permita38.api.responses import present, stored
 from permita38.core import validation as v
-from permita38.core.models import Contract, Document, Project, ReopenIn
+from permita38.core.models import Contract, Document, OrderIn, Project, ReopenIn
 from permita38.core.service import invoice_state
 
 router = APIRouter(tags=["sales"])
@@ -111,3 +111,27 @@ def accept_offer(rid: str, _: Annotated[dict, Needs("offers", "write")], service
 @router.post("/offers/{rid}/to-invoice", response_model=DocumentResult, response_model_exclude_none=True)
 def offer_to_invoice(rid: str, _: Annotated[dict, Needs("invoices", "write")], services: ServicesDep):
     return _doc(services, "invoices", services.sales.offer_to_invoice(rid))
+
+
+@router.post("/offers/{rid}/order", response_model=DocumentResult, response_model_exclude_none=True)
+def record_order(rid: str, body: OrderIn, _: Annotated[dict, Needs("offers", "write")], services: ServicesDep):
+    """Record the customer's order (PO) on a sent or accepted offer."""
+    o = services.sales.record_order(rid, body.po_number, body.po_date, body.po_attachment)
+    return _doc(services, "offers", o)
+
+
+@router.post("/offers/{rid}/to-order-confirmation", response_model=DocumentResult, response_model_exclude_none=True)
+def offer_to_order_confirmation(rid: str, _: Annotated[dict, Needs("offers", "write")], services: ServicesDep):
+    return _doc(services, "order_confirmations", services.sales.offer_to_order_confirmation(rid))
+
+
+@router.post("/order_confirmations/{rid}/finalize", response_model=DocumentResult, response_model_exclude_none=True)
+def finalize_order_confirmation(rid: str, _: Annotated[dict, Needs("offers", "write")], services: ServicesDep):
+    return _doc(services, "order_confirmations", services.sales.finalize("order_confirmations", rid), finalize=True)
+
+
+@router.get(
+    "/order_confirmations/{rid}/pdf", response_class=Response, responses={200: {"content": {"application/pdf": {}}}}
+)
+def order_confirmation_pdf(rid: str, _: Annotated[dict, Needs("offers")], services: ServicesDep):
+    return _pdf(services, "order_confirmations", rid)

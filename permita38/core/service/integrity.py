@@ -241,7 +241,9 @@ def rule_ref_project_customer(ctx: Ctx) -> Iterable[Finding]:
 
 # ---------------------------------------------------------------------------------------------- 4. numbering
 _DOC_COLLS = ("invoices", "offers")
+_NUMBERED_COLLS = (*_DOC_COLLS, "order_confirmations")  # order confirmations always have their own counter
 _FINAL_INVOICE = ("final", "sent", "paid", "cancelled")
+_FINAL_ORDER_CONFIRMATION = ("final", "sent", "cancelled")
 
 
 def _day(value: Any) -> date | None:
@@ -257,7 +259,8 @@ _CN = "credit_note"  # counter group of the credit notes: rows of ``invoices`` w
 
 
 def _scopes(ctx: Ctx) -> dict[str, tuple[str, ...]]:
-    return {"shared": _DOC_COLLS} if ctx.settings.get("numbering_shared") else {c: (c,) for c in _DOC_COLLS}
+    base = {"shared": _DOC_COLLS} if ctx.settings.get("numbering_shared") else {c: (c,) for c in _DOC_COLLS}
+    return {**base, "order_confirmations": ("order_confirmations",)}
 
 
 def _numbered(ctx: Ctx, colls: Sequence[str], group: str | None = None) -> list[tuple[str, dict]]:
@@ -298,7 +301,7 @@ def rule_numbering_duplicates(ctx: Ctx) -> Iterable[Finding]:
 
 
 def rule_numbering_state(ctx: Ctx) -> Iterable[Finding]:
-    for coll in _DOC_COLLS:
+    for coll in _NUMBERED_COLLS:
         for d in ctx.rows(coll):
             has_number = _filled(d.get("number"))
             if d.get("status") == "draft" and has_number:
@@ -315,13 +318,34 @@ def rule_numbering_state(ctx: Ctx) -> Iterable[Finding]:
                     "number",
                     "a finalized invoice has no number",
                 )
+            if coll == "order_confirmations" and d.get("status") in _FINAL_ORDER_CONFIRMATION and not has_number:
+                yield Finding(
+                    "numbering.final_without_number",
+                    ERROR,
+                    coll,
+                    d.get("id"),
+                    "number",
+                    "a finalized order confirmation has no number",
+                )
 
 
 def _patterns(ctx: Ctx) -> dict[str, tuple[Pattern, str]] | None:
     out = {}
-    for coll, key in (("invoices", "invoice"), ("offers", "offer"), (_CN, "credit_note")):
+    defaults = {"order_confirmation": ("AB-{year}-{n:04d}", "yearly")}  # settings of the migration may be absent
+    for coll, key in (
+        ("invoices", "invoice"),
+        ("offers", "offer"),
+        (_CN, "credit_note"),
+        ("order_confirmations", "order_confirmation"),
+    ):
+        pat, reset = defaults.get(key, (None, None))
         try:
-            out[coll] = (parse_pattern(ctx.settings[f"{key}_pattern"], strict=False), ctx.settings[f"{key}_reset"])
+            out[coll] = (
+                parse_pattern(
+                    ctx.settings.get(f"{key}_pattern", pat) if pat else ctx.settings[f"{key}_pattern"], strict=False
+                ),
+                ctx.settings.get(f"{key}_reset", reset) if reset else ctx.settings[f"{key}_reset"],
+            )
         except (PatternError, KeyError):
             return None
     return out
@@ -712,26 +736,28 @@ def rule_state_timer(ctx: Ctx) -> Iterable[Finding]:
 
 
 # ---------------------------------------------------------------------------------------------- 7. files
-_ATTACHMENT_FIELDS = {
-    "expenses": "attachment",
-    "incoming_offers": "attachment",
-    "receipt_scans": "attachment",
-    "document_scans": "attachment",
-    "offers": "original_pdf",
-    "invoices": "original_pdf",
+_ATTACHMENT_FIELDS: dict[str, tuple[str, ...]] = {
+    "expenses": ("attachment",),
+    "incoming_offers": ("attachment",),
+    "receipt_scans": ("attachment",),
+    "document_scans": ("attachment",),
+    "offers": ("original_pdf", "po_attachment"),
+    "invoices": ("original_pdf",),
+    "order_confirmations": ("original_pdf", "po_attachment"),
 }
 
 
 def rule_file_missing(ctx: Ctx) -> Iterable[Finding]:
-    for coll, col in _ATTACHMENT_FIELDS.items():
+    for coll, cols in _ATTACHMENT_FIELDS.items():
         for rec in ctx.rows(coll):
-            name = rec.get(col)
-            if _filled(name) and isinstance(name, str) and ctx.store.attachment_path(name) is None:
-                yield Finding("file.missing", ERROR, coll, rec.get("id"), col, "the file does not exist")
+            for col in cols:
+                name = rec.get(col)
+                if _filled(name) and isinstance(name, str) and ctx.store.attachment_path(name) is None:
+                    yield Finding("file.missing", ERROR, coll, rec.get("id"), col, "the file does not exist")
 
 
 def rule_file_orphan(ctx: Ctx) -> Iterable[Finding]:
-    used = {r.get(col) for coll, col in _ATTACHMENT_FIELDS.items() for r in ctx.rows(coll)}
+    used = {r.get(col) for coll, cols in _ATTACHMENT_FIELDS.items() for col in cols for r in ctx.rows(coll)}
     used.add(ctx.settings.get("logo"))  # the letterhead logo is an attachment named by the settings
     for name in ctx.store.list_attachments():
         if name not in used:

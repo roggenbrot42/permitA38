@@ -22,12 +22,24 @@ from permita38.core.numbering import MAX_NUMBER, Pattern, PatternError, parse_pa
 from permita38.core.repository import Repository
 from permita38.core.settings import effective_settings
 
-TYPES = {"invoice": "invoices", "offer": "offers", "credit_note": "credit_note"}
+TYPES = {
+    "invoice": "invoices",
+    "offer": "offers",
+    "credit_note": "credit_note",
+    "order_confirmation": "order_confirmations",
+}
 #: the settings prefix of each numbered collection (``<prefix>_pattern`` / ``<prefix>_reset``)
-_SETTINGS_KEY = {"invoices": "invoice", "offers": "offer", "credit_note": "credit_note"}
+_SETTINGS_KEY = {
+    "invoices": "invoice",
+    "offers": "offer",
+    "credit_note": "credit_note",
+    "order_confirmations": "order_confirmation",
+}
 PREVIEW_COUNT = 5
 CREDIT_NOTE = "credit_note"
-_NUMBER_COLLECTIONS = ("invoices", "offers")
+_NUMBER_COLLECTIONS = ("invoices", "offers", "order_confirmations")
+#: the collections that can share one counter (``numbering_shared``); credit notes and order confirmations count on their own
+_SHARED_COLLECTIONS = ("invoices", "offers")
 
 
 @dataclass(frozen=True)
@@ -45,7 +57,7 @@ def coll_for(doc_type: str) -> str:
         return doc_type
     if doc_type in TYPES:
         return TYPES[doc_type]
-    raise ServiceError(400, "Unknown document type; use invoice, offer or credit_note")
+    raise ServiceError(400, "Unknown document type; use invoice, offer, credit_note or order_confirmation")
 
 
 def _parse_date(value) -> date | None:
@@ -67,7 +79,7 @@ class NumberingService:
         coll = coll_for(doc_type)
         st = effective_settings(self.store.settings())
         key = _SETTINGS_KEY[coll]
-        shared = bool(st.get("numbering_shared")) and coll != CREDIT_NOTE  # credit notes never share a sequence
+        shared = bool(st.get("numbering_shared")) and coll in _SHARED_COLLECTIONS
         return NumberConfig(coll, st[f"{key}_pattern"], st[f"{key}_reset"], shared)
 
     def _group(self, cfg: NumberConfig) -> str:
@@ -78,7 +90,7 @@ class NumberingService:
 
     # ------------------------------------------------------------------ documents
     def _docs_in_scope(self, cfg: NumberConfig, period: str, reset: str) -> list[dict]:
-        colls = _NUMBER_COLLECTIONS if cfg.shared else ("invoices" if cfg.coll == CREDIT_NOTE else cfg.coll,)
+        colls = _SHARED_COLLECTIONS if cfg.shared else ("invoices" if cfg.coll == CREDIT_NOTE else cfg.coll,)
         out = []
         for c in colls:
             for doc in self.store.list(c):

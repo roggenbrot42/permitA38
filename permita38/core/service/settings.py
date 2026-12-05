@@ -27,6 +27,8 @@ NUMBERING_KEYS = (
     "numbering_shared",
     "credit_note_pattern",
     "credit_note_reset",
+    "order_confirmation_pattern",
+    "order_confirmation_reset",
 )
 
 
