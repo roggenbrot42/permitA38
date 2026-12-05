@@ -52,7 +52,8 @@ class Api:
                 "lines": [{"description": "Work", "qty": 1, "unit": "h", "price": "100.00", "vat": 19}],
             },
         )
-        return self.post(f"invoices/{draft['id']}/finalize")
+        fin = self.post(f"invoices/{draft['id']}/finalize")
+        return self.put(f"invoices/{fin['id']}", {**fin, "status": "sent"})
 
 
 def open_page(browser, srv):

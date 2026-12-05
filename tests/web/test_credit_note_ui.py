@@ -32,7 +32,8 @@ def two_rate_invoice(api):
             ],
         },
     )
-    return api.post(f"invoices/{draft['id']}/finalize")
+    fin = api.post(f"invoices/{draft['id']}/finalize")
+    return api.put(f"invoices/{fin['id']}", {**fin, "status": "sent"})
 
 
 def goto_invoice(pg, srv, inv):

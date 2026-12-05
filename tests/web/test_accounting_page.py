@@ -53,7 +53,8 @@ def make_server(tmp_path, basis):
             "lines": [{"description": "Work", "qty": 1, "price": 100}],
         },
     )
-    call("POST", f"/invoices/{inv['id']}/finalize")
+    fin = call("POST", f"/invoices/{inv['id']}/finalize")
+    call("PUT", f"/invoices/{inv['id']}", json={**fin, "status": "sent"})
     amount = "50.00" if basis == "accrual" else "119.00"
     call("POST", f"/invoices/{inv['id']}/payments", json={"date": "2026-01-20", "amount": amount})
     call(
