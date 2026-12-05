@@ -41,8 +41,11 @@ def make_invoice(c, cust, day="2026-02-01", **extra):
 
 
 def issue(c, cust, day="2026-02-01", **extra):
+    """An issued (sent) invoice: create, finalize, Mark as sent (alpha9-merge.md 1)."""
     inv = make_invoice(c, cust, day, **extra)
     r = c.post(f"/api/invoices/{inv['id']}/finalize")
+    assert r.status_code == 200, r.text
+    r = put(c, c.get(f"/api/invoices/{inv['id']}").json(), status="sent")
     assert r.status_code == 200, r.text
     return c.get(f"/api/invoices/{inv['id']}").json()
 
@@ -440,9 +443,11 @@ def test_issued_snapshot_is_shown_as_decimal_strings_and_iso_datetime(boss_clien
     assert stored["gross"] == 119000 and isinstance(stored["issued_at"], int)  # the row keeps cents and epoch seconds
 
 
-def test_finalize_response_shows_the_snapshot_as_decimal_strings(boss_client, cust):
+def test_send_response_shows_the_snapshot_as_decimal_strings(boss_client, cust):
     inv = make_invoice(boss_client, cust)
     out = boss_client.post(f"/api/invoices/{inv['id']}/finalize").json()
+    assert not out.get("issued")  # finalize only numbers the invoice
+    out = put(boss_client, out, status="sent").json()
     assert out["issued"]["gross"] == "1190.00" and out["issued"]["issued_at"].endswith("Z")
 
 

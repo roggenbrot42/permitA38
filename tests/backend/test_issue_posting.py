@@ -74,6 +74,16 @@ def line(net_eur: str, vat: str | None = "19") -> dict:
     return out
 
 
+BOSS = {"id": "u1x000", "role": "boss"}
+
+
+def send(sales, inv_id: str, user: dict | None = None) -> dict:
+    """Finalize an invoice and Mark it as sent: the issue event (alpha9-merge.md 1)."""
+    inv = sales.finalize("invoices", inv_id)
+    sales.update_invoice(user or BOSS, inv_id, {**inv, "status": "sent"})
+    return sales.store.get("invoices", inv_id)
+
+
 def entries(repo) -> list:
     return JournalService(repo).entries(2026)
 
@@ -161,7 +171,7 @@ def test_finalize_posts_the_oracle_issue_entry(repo, sales, case_id):
     init(repo, income=b["income_basis"], vat=b["vat_basis"], small_business=b.get("small_business", False))
     ev = events(case)[0]
     inv = invoice_from_event(repo, ev)
-    sales.finalize("invoices", inv["id"])
+    send(sales, inv["id"])
     posted = entries(repo)
     if 0 in case.get("no_entry_events", []):
         assert posted == []
@@ -186,7 +196,7 @@ def test_i6_matrix_rows(repo, sales, income, vat, treatment):
     init(repo, income=income, vat=vat, small_business=treatment == "small_business")
     extra = {} if treatment == "standard" else {"tax_treatment": treatment}
     inv = draft(repo, "2026-03-10", [line("100.00", "19" if treatment == "standard" else None)], **extra)
-    sales.finalize("invoices", inv["id"])
+    send(sales, inv["id"])
     if (income, vat, treatment) in silent:
         assert entries(repo) == []
     else:
@@ -202,7 +212,7 @@ def test_snapshot_content(repo, sales):
         repo, "2026-03-10", [line("100.00", "19"), line("50.00", "7")], customer=cust, service_from="2026-03-01",
         service_to="2026-03-05",
     )  # fmt: skip
-    out = sales.finalize("invoices", inv["id"])
+    out = send(sales, inv["id"])
     snap = repo.get("invoices", inv["id"])["issued"]
     assert out["issued"] == snap
     assert snap["regime"] == "regular" and snap["treatment"] == "standard"
@@ -223,8 +233,8 @@ def test_snapshot_content(repo, sales):
 
 def test_perf_falls_back_to_service_from_then_the_invoice_date(repo, sales):
     init(repo, start=None)
-    a = sales.finalize("invoices", draft(repo, "2026-03-10", [line("1.00")], service_from="2026-03-02")["id"])
-    b = sales.finalize("invoices", draft(repo, "2026-03-11", [line("1.00")])["id"])
+    a = send(sales, draft(repo, "2026-03-10", [line("1.00")], service_from="2026-03-02")["id"])
+    b = send(sales, draft(repo, "2026-03-11", [line("1.00")])["id"])
     assert a["issued"]["perf"] == "2026-03-02" and b["issued"]["perf"] == "2026-03-11"
 
 
@@ -233,13 +243,13 @@ def test_snapshot_is_frozen_and_doc_totals_uses_it(repo, sales):
     inv = draft(repo, "2026-03-10", [line("100.00", "19")])
     live = calc.doc_totals(dict(repo.get("invoices", inv["id"])), repo.settings())
     assert live["gross"] == 119.0
-    sales.finalize("invoices", inv["id"])
+    send(sales, inv["id"])
     first = repo.get("invoices", inv["id"])
     repo.save_settings({"vat_rate": 7, "kleinunternehmer": True})
     t = calc.doc_totals(dict(first), {"vat_rate": 7, "kleinunternehmer": True})
     assert (t["net"], t["vat_total"], t["gross"]) == (100.0, 19.0, 119.0)
     assert t["vat"] == {19.0: 19.0} and t["by_rate"] == {19.0: 100.0}
-    sales.finalize("invoices", inv["id"])  # re-finalize never rewrites the snapshot
+    send(sales, inv["id"])  # re-finalize never rewrites the snapshot
     assert repo.get("invoices", inv["id"])["issued"] == first["issued"]
     draft_totals = calc.doc_totals({"lines": [line("100.00", "19")]}, {"kleinunternehmer": True})
     assert draft_totals["gross"] == 100.0  # drafts stay live
@@ -248,7 +258,7 @@ def test_snapshot_is_frozen_and_doc_totals_uses_it(repo, sales):
 def test_small_business_year_forces_treatment_and_rate_zero(repo, sales):
     init(repo, income="accrual", vat="ist", small_business=True)
     inv = draft(repo, "2026-03-10", [line("100.00", "19")])
-    snap = sales.finalize("invoices", inv["id"])["issued"]
+    snap = send(sales, inv["id"])["issued"]
     assert snap["regime"] == "small_business" and snap["treatment"] == "small_business"
     assert snap["rates"] == {"0": {"net": 10000, "vat": 0, "gross": 10000}} and snap["gross"] == 10000
     assert [e.lines[1].role for e in entries(repo)] == ["revenue_ku"]
@@ -256,7 +266,7 @@ def test_small_business_year_forces_treatment_and_rate_zero(repo, sales):
 
 def test_snapshot_written_even_before_initialisation(repo, sales):
     inv = draft(repo, "2026-03-10", [line("100.00")])
-    out = sales.finalize("invoices", inv["id"])
+    out = send(sales, inv["id"])
     assert out["issued"]["gross"] == 11900 and out["issued"]["rules_version"] is None
 
 
@@ -287,30 +297,30 @@ def test_mixed_sign_invoice_is_refused(repo, sales):
     init(repo)
     inv = draft(repo, "2026-03-10", [line("100.00", "19"), line("-50.00", "7")])
     with pytest.raises(ServiceError) as exc:
-        sales.finalize("invoices", inv["id"])
+        send(sales, inv["id"])
     assert exc.value.status == 422
 
 
 # ---------------------------------------------------------------- when nothing posts
 def test_nothing_posts_before_initialisation(repo, sales):
     repo.save("fiscal_years", fiscal_year(2026))
-    sales.finalize("invoices", draft(repo, "2026-03-10", [line("100.00")])["id"])
+    send(sales, draft(repo, "2026-03-10", [line("100.00")])["id"])
     assert entries(repo) == []
 
 
 def test_invoice_before_the_start_does_not_post(repo, sales):
     init(repo, start="2026-04-01")
-    before = sales.finalize("invoices", draft(repo, "2026-03-31", [line("100.00")])["id"])
+    before = send(sales, draft(repo, "2026-03-31", [line("100.00")])["id"])
     assert entries(repo) == [] and before["issued"]["gross"] == 11900
-    sales.finalize("invoices", draft(repo, "2026-04-01", [line("100.00")])["id"])
+    send(sales, draft(repo, "2026-04-01", [line("100.00")])["id"])
     assert len(entries(repo)) == 1
 
 
 def test_refinalize_is_idempotent(repo, sales):
     init(repo)
     inv = draft(repo, "2026-03-10", [line("100.00")])
-    first = sales.finalize("invoices", inv["id"])
-    again = sales.finalize("invoices", inv["id"])
+    first = send(sales, inv["id"])
+    again = send(sales, inv["id"])
     assert again["number"] == first["number"] and again["issued"] == first["issued"]
     assert len(entries(repo)) == 1
 
@@ -327,26 +337,26 @@ def test_back_dated_issue_into_a_locked_month_is_409(repo, sales):
     lock_through(repo, 1)
     inv = draft(repo, "2026-01-20", [line("100.00")])
     with pytest.raises(ServiceError) as exc:
-        sales.finalize("invoices", inv["id"])
+        send(sales, inv["id"])
     assert exc.value.status == 409
-    stored = repo.get("invoices", inv["id"])  # rolled back: still a draft without number or snapshot
-    assert stored.get("number") is None and not stored.get("issued") and stored.get("status", "draft") == "draft"
+    stored = repo.get("invoices", inv["id"])  # the send rolled back: numbered and final, but no snapshot
+    assert stored.get("number") and not stored.get("issued") and stored.get("status") == "final"
     assert entries(repo) == []
-    ok = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    ok = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
     assert ok["number"]
 
 
 def test_back_dated_issue_without_initialisation_is_allowed(repo, sales):
     repo.save("fiscal_years", fiscal_year(2026))
     lock_through(repo, 1)
-    assert sales.finalize("invoices", draft(repo, "2026-01-20", [line("100.00")])["id"])["number"]
+    assert send(sales, draft(repo, "2026-01-20", [line("100.00")])["id"])["number"]
 
 
 def test_soll_issue_with_performance_in_a_locked_month_drifts(repo, sales):
     init(repo)
     lock_through(repo, 1)
     inv = draft(repo, "2026-02-10", [line("100.00")], service_to="2026-01-20")
-    sales.finalize("invoices", inv["id"])
+    send(sales, inv["id"])
     (entry,) = entries(repo)
     assert entry.booking_date == "2026-02-10"
     vat_line = next(ln for ln in entry.lines if ln.role == "vat_out_s19")
@@ -355,17 +365,17 @@ def test_soll_issue_with_performance_in_a_locked_month_drifts(repo, sales):
 
 
 # ---------------------------------------------------------------- review fixes
-USER = {"id": "u7x000", "username": "mia"}
+USER = {"id": "u7x000", "username": "mia", "role": "boss"}
 
 
 def test_finalize_posts_with_the_acting_user(repo, sales):
     init(repo)
     inv = draft(repo, "2026-03-10", [line("100.00")])
-    sales.finalize("invoices", inv["id"], USER)
+    send(sales, inv["id"], USER)
     assert [e.created_by for e in entries(repo)] == ["u7x000"]
 
 
-def test_finalize_route_passes_the_user_to_the_journal(app, boss_client, tmp_path, monkeypatch):
+def test_send_route_passes_the_user_to_the_journal(app, boss_client, tmp_path, monkeypatch):
     charts_dir = tmp_path / "charts"
     charts_dir.mkdir()
     shutil.copy(FIXTURES / "chart_synthetic.json", charts_dir / "skr03-2026.json")
@@ -377,6 +387,14 @@ def test_finalize_route_passes_the_user_to_the_journal(app, boss_client, tmp_pat
     me = boss_client.get("/api/auth/me").json()
     r = boss_client.post(f"/api/invoices/{inv['id']}/finalize")
     assert r.status_code == 200, r.text
+    assert entries(store) == []  # finalize only numbers the invoice
+    body = {
+        k: v
+        for k, v in boss_client.get(f"/api/invoices/{inv['id']}").json().items()
+        if k not in ("id", "created", "updated")
+    }
+    r = boss_client.put(f"/api/invoices/{inv['id']}", json={**body, "status": "sent"})
+    assert r.status_code == 200, r.text
     assert [e.created_by for e in entries(store)] == [me["id"]]
 
 
@@ -385,7 +403,7 @@ def test_first_january_invoice_opens_the_new_year_in_the_same_transaction(repo, 
     fy26 = repo.find("fiscal_years", year=2026)[0]
     repo.save("fiscal_years", {**fy26, "dauerfrist": True, "vat_frequency": "quarter"})
     inv = draft(repo, "2027-01-05", [line("100.00")])
-    sales.finalize("invoices", inv["id"], USER)
+    send(sales, inv["id"], USER)
     fy = repo.find("fiscal_years", year=2027)[0]
     assert (fy["chart"], fy["income_basis"], fy["vat_basis"]) == ("skr03", "accrual", "ist")
     assert (fy["vat_frequency"], fy["dauerfrist"], fy["small_business"]) == ("quarter", True, False)
@@ -398,7 +416,7 @@ def test_first_january_invoice_opens_the_new_year_in_the_same_transaction(repo, 
 def test_new_year_copies_small_business(repo, sales):
     init(repo, small_business=True)
     inv = draft(repo, "2027-01-05", [line("100.00", "19")])
-    out = sales.finalize("invoices", inv["id"], USER)
+    out = send(sales, inv["id"], USER)
     assert repo.find("fiscal_years", year=2027)[0]["small_business"] is True
     assert out["issued"]["regime"] == "small_business"
 
@@ -407,17 +425,18 @@ def test_year_gap_is_409_and_rolls_back(repo, sales):
     init(repo)
     inv = draft(repo, "2028-01-05", [line("100.00")])
     with pytest.raises(ServiceError) as exc:
-        sales.finalize("invoices", inv["id"], USER)
+        send(sales, inv["id"], USER)
     assert exc.value.status == 409
     assert repo.find("fiscal_years", year=2028) == [] and repo.find("fiscal_years", year=2027) == []
-    assert not repo.get("invoices", inv["id"]).get("number")
+    stored = repo.get("invoices", inv["id"])  # the send rolled back: numbered and final, but no snapshot
+    assert stored.get("status") == "final" and not stored.get("issued")
 
 
 def test_year_before_the_earliest_is_409(repo, sales):
     init(repo, start="2025-01-01")
     inv = draft(repo, "2025-12-30", [line("100.00")])
     with pytest.raises(ServiceError) as exc:
-        sales.finalize("invoices", inv["id"], USER)
+        send(sales, inv["id"], USER)
     assert exc.value.status == 409
 
 
@@ -425,7 +444,7 @@ def test_finalize_stores_the_date_it_posted_with(repo, sales):
     init(repo)
     inv = repo.save("invoices", dict(customer_id=customer(repo)["id"], lines=[line("100.00")]))
     assert not inv.get("date")
-    out = sales.finalize("invoices", inv["id"], USER)
+    out = send(sales, inv["id"], USER)
     today = date.today().isoformat()
     assert out["date"] == repo.get("invoices", inv["id"])["date"] == today
 
@@ -434,7 +453,7 @@ def test_group_vat_is_rounded_once_not_per_line(repo, sales):
     """Three 0.03 lines at 19 %: group net 9 ct, VAT 9 * 0.19 = 1.71 -> 2 ct (per line 0.0057 -> 1 ct each = 3 ct)."""
     init(repo)
     inv = draft(repo, "2026-03-10", [line("0.03")] * 3)
-    snap = sales.finalize("invoices", inv["id"], USER)["issued"]
+    snap = send(sales, inv["id"], USER)["issued"]
     assert snap["rates"] == {"19": {"net": 9, "vat": 2, "gross": 11}} and snap["gross"] == 11
     live = calc.doc_totals(dict(repo.get("invoices", inv["id"])), repo.settings())
     assert (live["net"], live["vat_total"], live["gross"]) == (0.09, 0.02, 0.11)
@@ -444,7 +463,7 @@ def test_line_amounts_round_half_up_before_the_group_sum(repo, sales):
     """Two lines 0.5 x 0.05 = 0.025 -> 0.03 each (half-up): net 6 ct, VAT 6 * 0.19 = 1.14 -> 1 ct."""
     init(repo)
     inv = draft(repo, "2026-03-10", [dict(description="x", qty="0.5", price="0.05", vat="19")] * 2)
-    snap = sales.finalize("invoices", inv["id"], USER)["issued"]
+    snap = send(sales, inv["id"], USER)["issued"]
     assert snap["rates"] == {"19": {"net": 6, "vat": 1, "gross": 7}}
 
 
@@ -469,7 +488,7 @@ def test_pdf_note_follows_the_snapshot_not_the_setting(repo, sales, monkeypatch)
     note = LABELS["de"]["klein"].split()[0]
     init(repo, small_business=True)
     inv = draft(repo, "2026-03-10", [line("100.00", "19")], language="de")
-    sales.finalize("invoices", inv["id"], USER)
+    send(sales, inv["id"], USER)
     repo.save_settings({"kleinunternehmer": False})
     assert note in _pdf_texts(repo, monkeypatch, repo.get("invoices", inv["id"]))
 
@@ -480,7 +499,7 @@ def test_pdf_vat_invoice_never_prints_the_note_after_the_setting_changes(repo, s
     note = LABELS["de"]["klein"].split()[0]
     init(repo)
     inv = draft(repo, "2026-03-10", [line("100.00", "19")], language="de")
-    sales.finalize("invoices", inv["id"], USER)
+    send(sales, inv["id"], USER)
     repo.save_settings({"kleinunternehmer": True})
     doc = repo.get("invoices", inv["id"])
     assert note not in _pdf_texts(repo, monkeypatch, doc)
