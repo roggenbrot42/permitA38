@@ -4,14 +4,25 @@ Status: architect decision (Opus), 2026-12-05. This settles `alpha9-fixes.md` se
 gate (#216) and `order-confirmation.md` section 8 for v0.5.0-alpha.1. Review tier: **Full** (money, VAT, numbering,
 migrations).
 
-## 1. Issued = posted
+## 1. Issued and posted
 
-* An invoice is **issued** when it has an issue snapshot and an `issue` journal entry. Statuses `draft` and
-  `final` are never issued. A legacy numbered `draft` (R1.3) counts as `final`.
+* **Issued** means the invoice has its `issued` snapshot. The snapshot is taken at **Mark as sent**, whether or not
+  accounting is initialised.
+* **Posted** means it also has its `issue` journal entry. The entry is written at Mark as sent when the invoice's
+  year is initialised; otherwise the initialisation replay writes it.
+* `draft` and `final` invoices are never issued. A legacy numbered `draft` (R1.3) counts as `final`.
+* One helper, `invoice_state.is_issued(inv)`, decides "issued" everywhere. It replaces every `status != "draft"`
+  style check in `core/service/`, `core/accounting/`, the initialisation, `finance_journal`, the DATEV export, the
+  UStVA/ZM drill-down and the stateful model. The implementer greps for them; the reviewer greps again.
+  * **Uses "issued":** the freeze, the derived fields (`open_amount`, `creditable`, …), payments, refunds, credit
+    notes, write-off and its reversal, and settle-discount. On a non-issued invoice these return **409** `The
+    invoice is not sent yet. Mark it as sent first.`
+  * **Uses "posted":** the reopen refusal (section 2).
 * **Finalize** (`draft` → `final`) assigns the number and posts nothing. It also takes no snapshot. A `final` invoice
   stays editable (alpha.9 B1). The credit-notes-payments freeze ("every invoice whose status is not `draft`") now
   reads "every issued invoice".
-* **Mark as sent** (`final` → `sent`) is the issue event: snapshot, `issue` posting and the derived fields. The
+* **Mark as sent** (`final` → `sent`) is the issue event: the snapshot, the `issue` posting when the year is
+  initialised, and the derived fields. The
   snapshot and posting rules are unchanged from `credit-notes-payments.md` and `accounting.md` section 9.1; only the
   trigger moves.
 * **`final` → `paid` directly** issues first, then records a payment of the open amount dated today, in one
@@ -24,13 +35,18 @@ migrations).
 
 ## 2. Reopen
 
-`POST /api/invoices/{id}/reopen` (alpha.9 B1) is allowed only when the invoice is **not issued**. That covers a
-`cancelled` invoice that went there from `final`, and any invoice in a data folder whose accounting is not
-initialised. Before initialisation nothing is posted; the initialisation replay treats `final` like `draft`.
+`POST /api/invoices/{id}/reopen` (alpha.9 B1):
 
-For an issued invoice it returns **409** `This invoice is posted. Issue a credit note (storno) instead of reopening
-it.` All of alpha.9's other reopen rules stay: boss only, session only, reason, the `numbering_log` row, and the
-refusal of imported originals.
+* **Posted invoice:** refused with **409** `This invoice is posted. Issue a credit note (storno) instead of reopening
+  it.`
+* **Issued, not posted** (accounting not initialised): allowed. The reopen also removes the `issued` snapshot, in
+  the same transaction, and the `numbering_log` row records that (`before.issued: true`). This is the only write
+  that may clear the snapshot; the guard or the service rule that keeps the snapshot unchanged gets this one
+  exception.
+* **Never issued** (`cancelled` from `final`): allowed.
+
+All of alpha.9's other reopen rules stay: boss only, session only, a reason, the `numbering_log` row, and the
+refusal of imported originals. The initialisation replay treats `final` like `draft`.
 
 ## 3. Gates for `final` invoices (G, #216)
 
@@ -43,6 +59,10 @@ While an invoice in `final` (or a legacy numbered `draft`) has its `date` in the
 * closing the year (accrual) or ending the year (EÜR), for any month of the year.
 
 ZM reports are gated the same way, because an EU-service invoice in `final` is not in them.
+
+**Initialisation.** The init wizard refuses with **409** while a `final` invoice is dated before the accounting
+start, using the same message and body: such an invoice would become a pre-start event after the start. The review
+list shows them so the user can mark them sent or cancel them first.
 
 **Mark as sent into a locked period.** The gates make this impossible for new data. It can still happen with legacy
 data, such as a numbered `draft` written by an older version into a month that is now locked. In that case the
@@ -60,6 +80,11 @@ done, the calendar month stays, which is the stricter rule.
   invoice is issued, not from status `paid`. A `final` or `draft` invoice is not paid.
 * Money in their API responses is decimal strings, like every endpoint in 0.5. The money guards and the API models
   of the randomized suites must cover the new routes.
+* main never had decimal-string money (M0b). Everything alpha.9 added therefore returns floats and must be converted
+  at the API boundary: order confirmations, `GET /api/contracts/closing`, the PO fields, and the structured 409
+  bodies of the date order. The web code added by alpha.9 must not compute with money in JavaScript and must format
+  the strings: the order-confirmation, PO and contract-closing parts of `web/app2.js` / `web/app.js`, and any new web
+  file. The web work package names these explicitly.
 * The order-confirmation number sequence (AB-) and the credit-note sequence are separate document types on the
   numbering page. Both stay.
 
