@@ -101,6 +101,7 @@ class MDoc:
     id: str | None = None
     project_name: str | None = None
     po_number: str | None = None
+    unsent_cancel: bool = False  # cancelled from "final": never issued, so it can be reopened
 
     def totals(self):
         net = Decimal(0)
@@ -635,13 +636,25 @@ class Journey:
         assert self.page.locator("[data-a=docMarkSent]").count() == 0
         self.say(f"mark {doc.number} as sent")
 
+    def a_cancel_unsent(self):
+        """A "final" invoice was never issued: Cancel posts nothing and takes no snapshot (alpha9-merge.md 1)."""
+        doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "final"])
+        self._open_doc(doc)
+        self.click_render("[data-a=docCancel]")
+        doc.status, doc.unsent_cancel = "cancelled", True
+        h1 = norm(self.page.inner_text("main h1"))
+        assert doc.number in h1 and h1.endswith("cancelled"), h1
+        assert self.page.locator("[data-a=docReopen]").count() == 1
+        self.say(f"cancel unsent {doc.number}")
+
     def a_reopen_invoice(self):
-        # The journey user is the boss: "Back to not sent..." asks for a reason with prompt().
-        doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "sent"])
+        # The journey user is the boss: "Back to not sent..." asks for a reason with prompt(); it is offered only for
+        # an invoice that was never issued (an issued one is corrected with credit notes and payments).
+        doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.unsent_cancel])
         self._open_doc(doc)
         self.page.evaluate("() => { window.prompt = () => 'Never left my hands (fake demo reason)'; }")
         self.click_render("[data-a=docReopen]")
-        doc.status = "final"
+        doc.status, doc.unsent_cancel = "final", False
         h1 = norm(self.page.inner_text("main h1"))
         assert doc.number in h1 and h1.endswith("not sent"), h1
         assert self.page.locator("[data-a=docMarkSent]").count() == 1
@@ -654,13 +667,17 @@ class Journey:
         self._open_doc(doc)
         assert self.page.locator("#d_frozen").count() == 1, "an issued invoice is shown frozen"
         assert self.page.locator("select[data-change=docStatus]").count() == 0
-        # "Mark as paid" PUTs status paid; the server records a payment of the open amount dated today
-        self.page.click("[data-a=docMarkPaid]")
+        assert self.page.locator("[data-a=docReopen]").count() == 0, "an issued invoice cannot go back to not sent"
+        # The payments panel records the open amount dated today. (The "Mark as paid" button PUTs status paid without
+        # a paid_date, which the server refuses: reported as an open production gap, see test_invoice_steps_ui.)
+        self.page.click("[data-a=payRecord]")
+        self.submit_modal()
         self.page.wait_for_selector("#pay_open")
         self.page.wait_for_function("document.querySelector('#pay_open').innerText.trim().startsWith('0,00')")
         self.page.wait_for_timeout(200)
         doc.status = "paid"
         self.say(f"record payment for {doc.number}")
+        assert self.page.locator("[data-a=docMarkPaid]").count() == 0
         assert "paid" in norm(self.page.inner_text("main h1"))
         assert norm(self.page.inner_text("#pay_open")).startswith("0,00"), self.page.inner_text("#pay_open")
 
@@ -914,9 +931,11 @@ class Journey:
         if any(d.kind == "invoices" and d.status == "draft" for d in m.docs):
             acts.append(("finalize_invoice", 5))
         if any(d.kind == "invoices" and d.status == "final" for d in m.docs):
-            acts.append(("mark_sent", 4))
+            acts += [("mark_sent", 4), ("cancel_unsent", 1)]
         if any(d.kind == "invoices" and d.status == "sent" for d in m.docs):
-            acts += [("mark_paid", 5), ("storno_invoice", 1), ("reopen_invoice", 1)]
+            acts += [("mark_paid", 5), ("storno_invoice", 1)]
+        if any(d.kind == "invoices" and d.unsent_cancel for d in m.docs):
+            acts.append(("reopen_invoice", 2))
         return acts
 
     def step(self):

@@ -20,8 +20,8 @@ import pytest
 
 from .conftest import PASSWORD, Api
 from .helpers import (
-    company,
     MONEY_KEYS,
+    company,
     dec,
     env_int,
     money,
@@ -74,6 +74,7 @@ class ApiSim:
         self.member_id = member.get("/auth/me")["id"]
         self.model: dict[str, dict[str, dict]] = {c: {} for c in COLLS}
         self.docs: dict[str, dict[str, dict]] = {"offers": {}, "invoices": {}}
+        self.doc_projects: set[str] = set()  # projects used by offers and invoices, which the model does not track
         self.numbers = {"offers": 0, "invoices": 0, "order_confirmations": 0}
         self.credit_notes = 0  # numbered credit notes (storno, partial); they are documents in /invoices too
         self.ordered: set[str] = set()  # offers that already went through the order-confirmation path
@@ -217,9 +218,13 @@ class ApiSim:
     def op_delete(self):
         coll = self.rng.choice([c for c in COLLS if self.model[c]])
         rid = self.rng.choice(self.ids(coll))
+        if coll == "customers" and any(d["customer"] == rid for k in self.docs for d in self.docs[k].values()):
+            self.say(f"delete customers {rid} skipped: offers or invoices use it")  # not tracked by the model
+            return
         r = self.boss.http.delete(f"/{coll}/{rid}")
-        if coll == "projects" and any(
-            rec.get("project_id") == rid for c in COLLS for rec in self.model[c].values()
+        if coll == "projects" and (
+            rid in self.doc_projects
+            or any(rec.get("project_id") == rid for c in COLLS for rec in self.model[c].values())
         ):  # a project is deleted only when nothing uses it
             assert r.status_code == 409, (coll, r.status_code, r.text)
             assert "archive it instead" in r.json()["detail"], r.text
@@ -227,7 +232,7 @@ class ApiSim:
             self.say(f"delete {coll} {rid} refused: still used")
             self.check(coll)
             return
-        assert r.status_code == 204, (coll, r.status_code)
+        assert r.status_code == 204, (coll, r.status_code, r.text)
         del self.model[coll][rid]
         assert self.boss.http.get(f"/{coll}/{rid}").status_code == 404
         assert self.boss.http.delete(f"/{coll}/{rid}").status_code == 204  # idempotent
@@ -324,7 +329,8 @@ class ApiSim:
         """An issued invoice is frozen (credit-notes-payments.md 2.1): frozen fields and delete are 409, the allowed
         fields (due date, notes, reference, status label) still change, a whole-record PUT of unchanged values is fine."""
         number = d["number"]
-        r = self.boss.http.put(f"/invoices/{rid}", json={**d, "number": "HACK-2", "title": "geändert"})
+        other = "anderer Titel" if d.get("title") != "anderer Titel" else "noch ein Titel"  # a final invoice was edited
+        r = self.boss.http.put(f"/invoices/{rid}", json={**d, "number": "HACK-2", "title": other})
         assert r.status_code == 409, ("frozen title", r.status_code, r.text)
         r = self.boss.http.put(f"/invoices/{rid}", json={**d, "status": "cancelled"})
         assert r.status_code == 409, ("cancelled is derived", r.status_code, r.text)
@@ -370,13 +376,16 @@ class ApiSim:
         rid = self.rng.choice(numbered)
         old = self.docs["invoices"][rid]["status"]
         draft = self.put_status(rid, "draft")
-        assert draft.status_code == 409 and draft.json() == {"detail": "A numbered invoice cannot go back to draft."}, (
-            old,
-            draft.text,
-        )
+        issued = bool(self.boss.get(f"/invoices/{rid}").get("issued"))
+        if issued:  # an issued invoice: the frozen-record refusal comes first (a 409 either way)
+            assert draft.status_code == 409, (old, draft.text)
+        else:
+            assert draft.status_code == 409 and draft.json() == {
+                "detail": "A numbered invoice cannot go back to draft."
+            }, (old, draft.text)
         if old != "final":
             r = self.put_status(rid, "final")
-            assert r.status_code == 409 and "reopen" in r.json()["detail"], (old, r.text)
+            assert r.status_code == 409 and (issued or "reopen" in r.json()["detail"]), (old, r.text)
         keep = self.put_status(rid, None)
         assert keep.status_code == 200 and keep.json()["status"] == old, (old, keep.text)
         assert self.boss.get(f"/invoices/{rid}")["status"] == old
@@ -388,21 +397,29 @@ class ApiSim:
             return
         rid = self.rng.choice(list(invoices))
         d = invoices[rid]
-        if d["status"] == "sent" and self.rng.random() < 0.4:
-            assert self.put_status(rid, "cancelled").status_code == 200
+        if d["status"] == "final" and self.rng.random() < 0.4:  # never issued: cancelling posts and freezes nothing
+            r = self.put_status(rid, "cancelled")
+            assert r.status_code == 200 and r.json()["status"] == "cancelled" and not r.json().get("issued"), r.text
             d["status"] = "cancelled"
+            d["credited"] = False
+        elif d["status"] == "sent" and self.rng.random() < 0.3:  # issued: only credit notes and payments cancel it
+            assert self.put_status(rid, "cancelled").status_code == 409
         path = f"/invoices/{rid}/reopen"
         assert self.member.http.post(path, json={"reason": "member"}).status_code == 403, "boss only"
         for bad in ("", "   ", "x" * 501):
             assert self.boss.http.post(path, json={"reason": bad}).status_code == 422, bad
         assert self.boss.http.post(f"/invoices/{'deadbeef0000'}/reopen", json={"reason": "x"}).status_code == 404
         r = self.boss.http.post(path, json={"reason": "  never left my hands  "})
-        if d["status"] in ("sent", "cancelled"):
+        if d["status"] == "cancelled" and d.get("credited"):  # storno credit note exists: reverse it, not reopen
+            assert r.status_code == 409, r.text
+        elif d["status"] in ("sent", "cancelled"):  # issued but not posted (accounting off), or never issued
             assert r.status_code == 200 and r.json()["status"] == "final", r.text
             assert r.json()["number"] == d["number"], "the number stays"
+            assert not r.json().get("issued"), "reopening an unposted invoice removes the snapshot"
             d["status"] = "final"
+            d["credited"] = False
         elif d["status"] == "paid":
-            assert r.status_code == 409 and "Reverse the payment" in r.json()["detail"], r.text
+            assert r.status_code == 409, r.text  # payments exist
         elif d["status"] == "final":
             assert r.status_code == 409 and r.json() == {"detail": "The invoice is not sent yet."}, r.text
         else:
@@ -472,6 +489,7 @@ class ApiSim:
             assert after["status"] == "cancelled" and after["open_amount"] == "0.00", after
             assert self.boss.http.post(url, json=body).status_code in (409, 422), "nothing left to credit"
             self.docs["invoices"][rid]["status"] = "cancelled"
+            self.docs["invoices"][rid]["credited"] = True
         else:  # the invoice stays open with less to pay; the rest is paid right away (see the note on finance above)
             assert after["status"] == "sent", after
             r = self.boss.http.post(f"/invoices/{rid}/payments", json={"date": today, "amount": after["open_amount"]})
@@ -623,6 +641,7 @@ class ApiSim:
         acc = h.post(f"/offers/{rid}/accept")
         assert acc.status_code == 200 and acc.json()["contract"]["offer_id"] == rid, acc.text
         project_id = acc.json()["project"]["id"]
+        self.doc_projects.add(project_id)  # the offer and its invoice (kept in self.docs) use the project
         assert self.boss.get(f"/offers/{rid}")["project_id"] == project_id
         for coll in ("projects", "contracts"):  # the accept made a project and a contract the model must know
             self.fix_model_after_fuzz(coll)
@@ -727,7 +746,15 @@ class ApiSim:
         assert r.json()["number"] == want, (r.json()["number"], want)
         self.docs["invoices"][stale["id"]].update(status="final", number=want)
         # moving an older number after a newer one, or out of its number's year, is refused; the record is unchanged
-        older = next(i for i in numbered if self.docs["invoices"][i]["number"] != want)
+        movable = [  # an issued invoice is frozen (its date cannot move at all); only a not-yet-issued one is checked
+            i
+            for i in numbered
+            if self.docs["invoices"][i]["number"] != want and not self.boss.get(f"/invoices/{i}").get("issued")
+        ]
+        if not movable:
+            self.say(f"invoice date order: back-dated finalize refused, {want} issued (no movable older invoice)")
+            return
+        older = movable[0]
         before = self.boss.get(f"/invoices/{older}")
         r = self.put_status(older, None, date=(today + timedelta(days=1)).isoformat())
         assert r.status_code == 409, r.text
@@ -776,6 +803,7 @@ class ApiSim:
         assert fin["revenue"] == money(rev), (fin["revenue"], rev, groups)
         cns = [x for x in self.boss.get("/invoices") if x.get("kind") == "credit_note"]
         assert len(cns) == self.credit_notes, (len(cns), self.credit_notes)
+        self.check_receivables()
         net = sum(
             (
                 Decimal(str(x["net"])) * Decimal(str(x.get("deductible", 100))) / 100
@@ -789,19 +817,19 @@ class ApiSim:
         )
 
     def check_receivables(self):
-        """Open receivables are the gross of the sent invoices only: "final" (not sent yet) and "draft" do not count."""
-        st = self.boss.get("/settings")
-        rate = Decimal(0) if st.get("kleinunternehmer") else Decimal(str(st.get("vat_rate", 19))) / 100
-        net = Decimal(0)
-        lines = 0
-        for d in self.docs["invoices"].values():
-            if d["status"] == "sent":
-                net += sum(
-                    (money(Decimal(str(ln["qty"])) * Decimal(str(ln["price"]))) for ln in d["lines"]), Decimal(0)
-                )
-                lines += len(d["lines"])
-        got = money(self.boss.get("/finance", year=self.today.year)["open_receivables"])
-        assert abs(got - net * (1 + rate)) <= Decimal("0.02") * max(lines, 1), (got, net, rate)
+        """Open receivables are the open amounts of the issued invoices only (the server's derived ``open_amount``,
+        net of payments and credit notes): "draft" and "final" (not sent yet) do not count and are not issued."""
+        want = Decimal(0)
+        for inv in self.boss.get("/invoices"):
+            if inv.get("kind") == "credit_note":
+                continue
+            if inv.get("status") in ("draft", "final"):
+                assert not inv.get("issued"), ("not issued before Mark as sent", inv["id"])
+                continue
+            if inv.get("issued"):
+                want += max(Decimal(inv["open_amount"]), Decimal(0))
+        got = Decimal(self.boss.get("/finance", year=self.today.year)["open_receivables"])
+        assert got == want, (got, want)
 
     # ---------------------------------------------------------------- invoice from tracked time
     def op_from_time(self):
