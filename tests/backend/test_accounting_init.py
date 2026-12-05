@@ -523,3 +523,12 @@ def test_init_succeeds_after_the_blocking_final_invoice_is_cancelled(repo, sales
     repo.save("invoices", {**repo.get("invoices", "invfin01"), "status": "cancelled"})
     AccountingInitService(repo).run(PARAMS, BOSS)
     assert repo.settings()[ACCOUNTING_START_KEY] == "2026-01-01"
+
+
+def test_check_lists_a_final_invoice_dated_before_the_start(repo, sales):
+    cu = customer(repo)
+    repo.save("invoices", dict(id="invfin02", customer_id=cu["id"], date="2025-11-10", lines=[line("100", "19")]))
+    sales.finalize("invoices", "invfin02")
+    got = [(r.id, r.code, r.number) for r in AccountingInitService(repo).check(PARAMS)]
+    assert got == [("invfin02", "final_before_start", repo.get("invoices", "invfin02")["number"])]
+    assert got[0][2]

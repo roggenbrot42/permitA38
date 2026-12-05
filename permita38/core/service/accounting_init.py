@@ -34,7 +34,7 @@ from permita38.core.repository.base import Record
 from permita38.core.service import invoice_state
 from permita38.core.service.credit_notes import CreditNoteService
 from permita38.core.service.expense_postings import RC_TREATMENTS, ExpensePostingService
-from permita38.core.service.final_gate import check_no_final_invoices
+from permita38.core.service.final_gate import check_no_final_invoices, final_invoices_between
 from permita38.core.service.fiscal_years import FiscalYearService
 from permita38.core.service.init_review import (
     ExternalPeriod,
@@ -138,13 +138,8 @@ def _is_credit(row: Mapping[str, Any]) -> bool:
 
 
 def _issued(row: Mapping[str, Any]) -> bool:
-    """An invoice that was issued (not a draft, not a credit note)."""
-    return (
-        not _is_credit(row)
-        and str(row.get("status") or "draft") not in ("draft", "final")
-        and not (row.get("status") == "cancelled" and row.get("cancelled_unsent"))  # cancelled from final: never issued
-        and _day(row.get("date")) is not None
-    )
+    """An invoice that was issued (``invoice_state.is_issued``), not a credit note, with a valid date."""
+    return not _is_credit(row) and invoice_state.is_issued(row) and _day(row.get("date")) is not None
 
 
 class AccountingInitService:
@@ -194,6 +189,14 @@ class AccountingInitService:
         def item(code: str, coll: str, rec: Mapping[str, Any], message: str) -> None:
             out.append(ReviewItem(f"{coll}:{rec['id']}:{code}", code, coll, str(rec["id"]), rec.get("number"), message))
 
+        for fin in final_invoices_between(self.store, date.min, start - timedelta(days=1)):
+            item(
+                "final_before_start",
+                "invoices",
+                {"id": fin["id"], "number": fin["number"]},
+                f"Finalized, not sent, dated {fin['date']} before the accounting start: mark it as sent or cancel it, "
+                "else the initialisation is refused",
+            )
         for inv in self.store.list("invoices"):
             if not _issued(inv):
                 continue
