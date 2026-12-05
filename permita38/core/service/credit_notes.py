@@ -82,8 +82,8 @@ class CreditNoteService:
             raise ServiceError(404, "Not found")
         if inv.get("kind") == "credit_note":
             raise ServiceError(422, "A credit note cannot be credited")
-        if inv.get("status", "draft") == "draft":
-            raise ServiceError(409, "Only an issued invoice can be credited")
+        if not invoice_state.is_issued(inv):
+            raise ServiceError(409, invoice_state.NOT_SENT_MESSAGE)
         return inv
 
     def _notes(self, invoice_id: str) -> builtins.list[Record]:

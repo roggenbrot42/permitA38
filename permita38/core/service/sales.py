@@ -24,6 +24,7 @@ FROZEN_MESSAGE = "The invoice is issued and cannot be changed; issue a credit no
 REVERSE_MESSAGE = "The invoice is paid; reverse the payment instead"
 CANCEL_MESSAGE = "The invoice is issued; issue a cancellation (credit note) instead"
 PAID_NOTE = "recorded as paid"
+POSTED_MESSAGE = "This invoice is posted. Issue a credit note (storno) instead of reopening it."
 
 # docs/specs/credit-notes-payments.md 2.1: the only fields of an issued invoice a PUT may change
 _CHANGEABLE = ("due_date", "notes", "reference")
@@ -121,17 +122,50 @@ class SalesService:
                 doc["due_date"] = (base + timedelta(days=int(st["payment_days"]))).isoformat()
             if coll == "offers" and not doc.get("valid_until"):
                 doc["valid_until"] = (base + timedelta(days=int(st["offer_valid_days"]))).isoformat()
-            if coll == "invoices":
-                start = accounting_start(self.store.settings())
-                if start is not None and base >= start and not doc.get("credit_kind"):
-                    # year N+1 opens (copied from N) before the snapshot reads its bases
-                    self.postings.journal.ensure_year(base.year, str((user or {}).get("id") or "system"))
-                if not doc.get("issued"):  # written once, in the transaction of the number, never changed
-                    doc["issued"] = build_snapshot(self.store, {**doc, "date": base.isoformat()}, st, base)
-                doc = self.store.save(coll, doc)
-                self.postings.post_issue({**doc, "date": base.isoformat()}, user)
-                return doc
             return self.store.save(coll, doc)
+
+    def _issue(self, doc: dict, user: Mapping[str, Any] | None) -> dict:
+        """The issue event (alpha9-merge.md 1): snapshot, year, ``issue`` posting; in the caller's transaction."""
+        st = self.settings()
+        base = calc.d(doc.get("date")) or date.today()
+        start = accounting_start(self.store.settings())
+        if start is not None and base >= start and not doc.get("credit_kind"):
+            # year N+1 opens (copied from N) before the snapshot reads its bases
+            self.postings.journal.ensure_year(base.year, _user_id(user))
+        if not doc.get("issued"):  # written once, never changed (reopen of a not-posted invoice is the exception)
+            doc["issued"] = build_snapshot(self.store, {**doc, "date": base.isoformat()}, st, base)
+        doc = self.store.save("invoices", doc)
+        self.postings.post_issue({**doc, "date": base.isoformat()}, user)
+        return doc
+
+    def _issue_from_final(self, me: dict, rid: str, data: dict, sent: set[str]) -> dict:
+        """PUT ``status`` sent or paid on a not-sent invoice: the normal edit, then the issue event; ``paid`` also
+        records a payment of the open amount (dated ``paid_date``, else today)."""
+        want_paid = data.get("status") == "paid"
+        with self.store.transaction():
+            old = self._get("invoices", rid)
+            if rights.scope_for(me, "invoices", "write") != rights.Scope.ALL:
+                raise ServiceError(403, "Forbidden")
+            paid_on = date.today().isoformat()
+            if want_paid:
+                given = data.get("paid_date") if "paid_date" in sent else None
+                paid_on = str(given)[:10] if given else paid_on
+                if paid_on < str(data.get("date") or old.get("date") or "")[:10]:
+                    raise ServiceError(422, "The payment date cannot be before the invoice date")
+                if paid_on > date.today().isoformat():
+                    raise ServiceError(422, "The payment date cannot be in the future")
+            body = {k: v for k, v in data.items() if k != "paid_date"}
+            body["status"] = "final"  # the edits go through the normal write rules first
+            self.records.update_stored(me, "invoices", rid, body)
+            doc = self._get("invoices", rid)
+            doc["status"] = "sent"
+            self._issue(doc, me)
+            if want_paid:
+                doc = self._get("invoices", rid)
+                open_cents = self._derived(doc, self.settings()).open_cents
+                if open_cents > 0:
+                    self.payments.record(rid, date=paid_on, amount=Decimal(open_cents) / 100, note=PAID_NOTE, user=me)
+            return self.invoice_view(self._get("invoices", rid))
 
     # -- issued invoices: derived payment fields, freeze (docs/specs/credit-notes-payments.md 2) ---------------------
     def _derived(self, inv: Mapping[str, Any], st: Mapping[str, Any]) -> invoice_state.Derived:
@@ -153,7 +187,7 @@ class SalesService:
 
     @staticmethod
     def _shows_derived(inv: Mapping[str, Any]) -> bool:
-        return inv.get("status", "draft") != "draft" and inv.get("kind") != "credit_note"
+        return invoice_state.is_issued(inv) and inv.get("kind") != "credit_note"
 
     def invoice_view(self, inv: dict) -> dict:
         """The invoice as a response shows it: an issued invoice carries the derived payment fields."""
@@ -184,11 +218,7 @@ class SalesService:
 
     def delete_invoice(self, me: dict, rid: str) -> None:
         old = self.store.get("invoices", rid) if _valid_id(rid) else None
-        if (
-            old
-            and not old.get("number")
-            and (old.get("status", "draft") != "draft" or old.get("kind") == "credit_note")
-        ):
+        if old and not old.get("number") and (invoice_state.is_issued(old) or old.get("kind") == "credit_note"):
             raise ServiceError(409, "An issued invoice or credit note cannot be deleted; issue a credit note instead")
         self.records.delete_stored(me, "invoices", rid)  # a numbered invoice: its own 409; a draft: deleted
 
@@ -205,9 +235,12 @@ class SalesService:
         sent as null; only the changeable fields, the legacy ``paid`` translation (2.2) and unknown extra fields apply.
         """
         old = self.store.get("invoices", rid) if _valid_id(rid) else None
-        if not old or old.get("status", "draft") == "draft":
-            if old and data.get("status", "draft") != "draft":
-                raise ServiceError(409, "A draft cannot get another status; finalize the draft instead")
+        if not old or not invoice_state.is_issued(old):
+            if old and old.get("status", "draft") == "draft" and not old.get("number"):
+                if data.get("status", "draft") != "draft":
+                    raise ServiceError(409, "A draft cannot get another status; finalize the draft instead")
+            elif old and data.get("status") in ("sent", "paid") and old.get("status") in ("draft", "final"):
+                return self._issue_from_final(me, rid, data, set(data if given is None else given))
             return self.records.update_stored(me, "invoices", rid, data)
         if rights.scope_for(me, "invoices", "write") != rights.Scope.ALL:
             raise ServiceError(403, "Forbidden")
@@ -305,14 +338,23 @@ class SalesService:
                 raise ServiceError(409, "The invoice is not sent yet.")
             if status not in ("sent", "cancelled") or not doc.get("number"):
                 raise ServiceError(409, "Only a sent or cancelled invoice can be reopened.")
+            if self.postings.journal.get_by_event_key(f"issue:{rid}") is not None:
+                raise ServiceError(409, POSTED_MESSAGE)
+            if self.store.find("payments", document_id=rid) or self.store.find("invoices", corrects_id=rid):
+                raise ServiceError(409, "The invoice has payments or credit notes; reverse them first.")
+            was_issued = invoice_state.is_issued(doc)
             doc["status"] = "final"
+            doc.pop("issued", None)  # the only write that clears the snapshot (issued, not posted)
             saved = self.store.save("invoices", doc)
+            before: dict[str, Any] = {"number": doc["number"], "status": status}
+            if was_issued:
+                before["issued"] = True
             self.store.save(
                 "numbering_log",
                 dict(
                     doc_type="invoices",
                     action="reopen",
-                    before={"number": doc["number"], "status": status},
+                    before=before,
                     after={"status": "final"},
                     warnings=[],
                     reason=reason,

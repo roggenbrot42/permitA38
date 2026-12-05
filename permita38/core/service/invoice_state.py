@@ -22,12 +22,14 @@ __all__ = [
     "FLAG_NO_PAID_DATE",
     "FLAG_PAID_BEFORE_INVOICE",
     "LEGACY_NOTE",
+    "NOT_SENT_MESSAGE",
     "Derived",
     "cents_str",
     "credit_note_gross",
     "credit_notes_of",
     "derive",
     "group_by",
+    "is_issued",
     "legacy_payment_date",
     "present_snapshot",
 ]
@@ -50,6 +52,18 @@ class Derived:
     paid_date: str | None
     virtual: dict[str, Any] | None  # the legacy virtual payment (a payments-row shape with id None), else None
     flags: tuple[str, ...]
+
+
+NOT_SENT_MESSAGE = "The invoice is not sent yet. Mark it as sent first."
+
+
+def is_issued(inv: Mapping[str, Any]) -> bool:
+    """Whether the invoice is issued (docs/specs/alpha9-merge.md 1): it has its ``issued`` snapshot (a credit note
+    carries its own). A legacy ``sent`` or ``paid`` invoice without a snapshot (the snapshot is written lazily or by
+    the accounting initialisation) counts as issued; ``draft``, ``final`` and ``cancelled`` without one do not."""
+    if isinstance(inv.get("issued"), Mapping):
+        return True
+    return inv.get("status") in ("sent", "paid") and inv.get("kind") != "credit_note"
 
 
 def cents_str(cents: int) -> str:
