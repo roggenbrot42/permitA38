@@ -200,3 +200,185 @@ def test_reopen_refused_for_read_only_token(app, boss_client, make):
         r = t.post(REOPEN_PATH.format(rid), json={"reason": "typo"})
     assert r.status_code == 403
     assert _log(boss_client) == []
+
+
+# ------------------------------------------------------------------ review round 1 (spec R1)
+@pytest.mark.parametrize("target", ["accepted", "rejected"])
+@pytest.mark.parametrize("numbered", [True, False])
+def test_invoice_cannot_be_accepted_or_rejected(boss_client, make, target, numbered):
+    rid = make(finalize=numbered)
+    r = _put_status(boss_client, rid, target)
+    assert r.status_code == 422 and r.json()["detail"] == "Invoices cannot be accepted or rejected."
+
+
+def test_offer_never_takes_status_final(boss_client):
+    c = boss_client
+    cust = c.post("/api/customers", json={"name": "Alpha Demo"}).json()
+    body = {"customer_id": cust["id"], "status": "final", "lines": [{"description": "Work", "qty": 1, "price": 10}]}
+    r = c.post("/api/offers", json=body)
+    assert r.status_code == 422 and r.json()["detail"] == "Offers have no status final."
+    offer = c.post("/api/offers", json={**body, "status": "draft"}).json()
+    r = c.put(f"/api/offers/{offer['id']}", json={**offer, "status": "final"})
+    assert r.status_code == 422 and r.json()["detail"] == "Offers have no status final."
+    assert c.put(f"/api/offers/{offer['id']}", json={**offer, "status": "sent"}).status_code == 200
+
+
+def _legacy_status(app, rid, status):
+    store = app.state.services.store
+    doc = store.get("invoices", rid)
+    doc["status"] = status
+    store.save("invoices", doc)
+
+
+def test_legacy_numbered_draft_may_stay_draft_or_go_to_final(app, boss_client, make):
+    rid = make()
+    _legacy_status(app, rid, "draft")
+    assert _set(boss_client, rid, "draft")["status"] == "draft"
+    assert _set(boss_client, rid, "final")["status"] == "final"
+    _legacy_status(app, rid, "draft")
+    assert _set(boss_client, rid, "sent")["status"] == "sent"
+
+
+def test_legacy_numbered_draft_keeps_draft_on_a_put_without_status(app, boss_client, make):
+    rid = make()
+    _legacy_status(app, rid, "draft")
+    inv = boss_client.get(f"/api/invoices/{rid}").json()
+    inv.pop("status", None)
+    r = boss_client.put(f"/api/invoices/{rid}", json=inv)
+    assert r.status_code == 200 and r.json()["status"] == "draft"
+
+
+@pytest.mark.parametrize("target", ["paid", "cancelled"])
+def test_legacy_numbered_draft_may_go_to_paid_or_cancelled(app, boss_client, make, target):
+    rid = make()
+    _legacy_status(app, rid, "draft")
+    assert _set(boss_client, rid, target)["status"] == target
+
+
+@pytest.mark.parametrize("old", ["sent", "paid", "cancelled"])
+def test_legacy_unnumbered_non_draft_keeps_its_status(app, boss_client, make, old):
+    rid = make(finalize=False)
+    store = app.state.services.store
+    doc = store.get("invoices", rid)
+    doc["status"] = old
+    store.save("invoices", doc)
+    assert _set(boss_client, rid, old)["status"] == old
+    assert _set(boss_client, rid, "draft")["status"] == old  # not forced to draft
+
+
+def test_date_change_outside_the_period_of_the_number_is_refused(boss_client, make):
+    rid = make()
+    inv = boss_client.get(f"/api/invoices/{rid}").json()
+    year = int(inv["date"][:4])
+    assert inv["number"] == f"RE-{year}-0001"
+    r = boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": f"{year + 1}-01-02"})
+    assert r.status_code == 409
+    assert r.json()["detail"] == (
+        f"The number RE-{year}-0001 belongs to {year}; keep the date in that period or cancel the invoice."
+    )
+    assert boss_client.get(f"/api/invoices/{rid}").json()["date"] == inv["date"]
+    ok = boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": f"{year}-01-02"})
+    assert ok.status_code == 200 and ok.json()["date"] == f"{year}-01-02"
+
+
+def test_date_change_is_not_checked_for_a_number_outside_the_pattern(app, boss_client, make):
+    rid = make()
+    store = app.state.services.store
+    doc = store.get("invoices", rid)
+    doc["number"] = "LEGACY-7"
+    store.save("invoices", doc)
+    inv = boss_client.get(f"/api/invoices/{rid}").json()
+    r = boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": "2001-05-06"})
+    assert r.status_code == 200 and r.json()["date"] == "2001-05-06"
+
+
+def test_monthly_pattern_names_the_month(app, boss_client):
+    c = boss_client
+    store = app.state.services.store
+    store.save_settings({**store.settings(), "invoice_pattern": "{year}{month}-{n:03d}", "invoice_reset": "monthly"})
+    cust = c.post("/api/customers", json={"name": "Alpha Demo"}).json()
+    rid = c.post(
+        "/api/invoices",
+        json={"customer_id": cust["id"], "date": "2026-03-10", "lines": [{"description": "W", "qty": 1, "price": 1}]},
+    ).json()["id"]
+    c.post(f"/api/invoices/{rid}/finalize").raise_for_status()
+    inv = c.get(f"/api/invoices/{rid}").json()
+    assert inv["number"] == "202603-001"
+    r = c.put(f"/api/invoices/{rid}", json={**inv, "date": "2026-04-01"})
+    assert r.status_code == 409 and "belongs to 2026-03;" in r.json()["detail"]
+    assert c.put(f"/api/invoices/{rid}", json={**inv, "date": "2026-03-31"}).status_code == 200
+
+
+def test_reopen_refused_for_imported_marker_without_original_pdf(app, boss_client, make):
+    rid = make()
+    _set(boss_client, rid, "sent")
+    store = app.state.services.store
+    doc = store.get("invoices", rid)
+    doc["imported"] = True
+    assert "original_pdf" not in doc
+    store.save("invoices", doc)
+    r = boss_client.post(REOPEN_PATH.format(rid), json={"reason": "typo"})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "An imported invoice is the original record and cannot be reopened."
+    assert _log(boss_client) == []
+
+
+def test_reopen_refused_for_a_write_token_of_the_boss(app, boss_client, make):
+    rid = make()
+    _set(boss_client, rid, "sent")
+    made = boss_client.post("/api/tokens", json={"label": "rw", "read_only": False})
+    assert made.status_code == 201, made.text
+    with TestClient(app) as t:
+        t.headers["Authorization"] = "Bearer " + made.json()["token"]
+        r = t.post(REOPEN_PATH.format(rid), json={"reason": "typo"})
+    assert r.status_code == 403
+    assert boss_client.get(f"/api/invoices/{rid}").json()["status"] == "sent"
+    assert _log(boss_client) == []
+
+
+def _numbered(app, c, pattern, reset, day):
+    store = app.state.services.store
+    store.save_settings({**store.settings(), "invoice_pattern": pattern, "invoice_reset": reset})
+    cust = c.post("/api/customers", json={"name": "Alpha Demo"}).json()
+    rid = c.post(
+        "/api/invoices",
+        json={"customer_id": cust["id"], "date": day, "lines": [{"description": "W", "qty": 1, "price": 1}]},
+    ).json()["id"]
+    c.post(f"/api/invoices/{rid}/finalize").raise_for_status()
+    return rid, c.get(f"/api/invoices/{rid}").json()
+
+
+def test_date_edit_is_allowed_when_the_stored_pattern_is_invalid(app, boss_client):
+    rid, inv = _numbered(app, boss_client, "RE-{year}-{n:04d}", "yearly", "2026-03-10")
+    store = app.state.services.store
+    store.save_settings({**store.settings(), "invoice_pattern": "RE-{bogus}"})
+    r = boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": "2027-01-02"})
+    assert r.status_code == 200 and r.json()["date"] == "2027-01-02"
+
+
+def test_yearly_reset_refuses_a_year_change_without_a_date_part(app, boss_client):
+    rid, inv = _numbered(app, boss_client, "RE-{n:04d}", "yearly", "2026-03-10")
+    assert inv["number"] == "RE-0001"
+    r = boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": "2027-01-02"})
+    assert r.status_code == 409
+    assert (
+        r.json()["detail"] == "The number RE-0001 belongs to 2026; keep the date in that period or cancel the invoice."
+    )
+    assert boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": "2026-12-31"}).status_code == 200
+
+
+def test_yearly_reset_with_month_pattern_refuses_the_same_month_of_another_year(app, boss_client):
+    rid, inv = _numbered(app, boss_client, "{month}-{n}", "yearly", "2026-03-10")
+    assert inv["number"] == "03-1"
+    r = boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": "2027-03-10"})
+    assert r.status_code == 409 and "belongs to 2026;" in r.json()["detail"]
+    r = boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": "2026-04-10"})
+    assert r.status_code == 409 and "belongs to month 03;" in r.json()["detail"]
+
+
+def test_monthly_reset_with_year_pattern_refuses_another_month_of_the_year(app, boss_client):
+    rid, inv = _numbered(app, boss_client, "RE-{year}-{n}", "monthly", "2026-03-10")
+    assert inv["number"] == "RE-2026-1"
+    r = boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": "2026-04-01"})
+    assert r.status_code == 409 and "belongs to 2026-03;" in r.json()["detail"]
+    assert boss_client.put(f"/api/invoices/{rid}", json={**inv, "date": "2026-03-31"}).status_code == 200

@@ -600,3 +600,29 @@ def test_align_right_places_the_right_edge_at_the_box_edge():
     pdf = Pdf()
     assert pdf.image(data, 10, 10, 200, 50)
     assert _cm_x(pdf) == 10.0
+
+
+def test_header_logo_is_right_aligned_to_the_page_margin(boss_client, app):
+    from permita38.core import documents
+    from permita38.core.pdf import MM
+
+    c = boss_client
+    data = png(6, 8, 1, 1, b"\x00" + bytes([200, 10, 10, 255]))  # 1x1: narrower than the 45x18 mm box
+    up = c.post("/api/attachments", files={"file": ("logo.png", data, "image/png")})
+    assert up.status_code == 200, up.text
+    assert c.put("/api/settings", json={"logo": up.json()["name"]}).status_code == 200
+    cust = c.post("/api/customers", json={"name": "ACME GmbH", "rate": 100}).json()
+    inv = c.post(
+        "/api/invoices",
+        json={"customer_id": cust["id"], "lines": [{"description": "Dev", "qty": 1, "unit": "h", "price": 100}]},
+    ).json()
+    store = app.state.services.store
+    out = documents.render(store, "invoice", store.get("invoices", inv["id"]))
+    streams = (m.group(1) for m in re.finditer(rb"stream\n(.*?)\nendstream", out, re.S))
+    content = b"".join(zlib.decompress(s) for s in streams if s[:1] == b"x")
+    m = re.search(rb"q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) [\d.]+ cm /Im1 Do Q", content)
+    assert m, "logo not placed"
+    w, h, x = (float(g) for g in m.groups())
+    assert h == pytest.approx(18 * MM, abs=0.01) and w == h  # k = 18 mm for the 1x1 image
+    assert x == pytest.approx(Pdf.W - 20 * MM - w, abs=0.01)
+    assert x > Pdf.W - 20 * MM - 45 * MM + 1  # not left-aligned in the box

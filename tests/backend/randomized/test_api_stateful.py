@@ -640,6 +640,20 @@ class ApiMachine(RuleBasedStateMachine):
             exp["invoice_id"] = old["invoice_id"]
         return exp
 
+    @staticmethod
+    def transition_refusal(coll, body, old):
+        """Detail of the 409 for a status change of a numbered invoice (draft -> final -> sent/paid/cancelled; back to
+        final only via reopen), None when the PUT is allowed. An omitted status keeps the old one."""
+        if coll != "invoices" or not old.get("number"):
+            return None
+        old_status = old.get("status") or "draft"
+        new_status = body.get("status") or old_status
+        if new_status == "final" and old_status != "final":
+            return 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).'
+        if new_status == "draft":
+            return "A numbered invoice cannot go back to draft."
+        return None
+
     def check_record(self, coll, exp, act):
         assert act["id"] == exp["id"]
         subset_eq({k: v for k, v in exp.items() if k not in ("id", "created", "updated")}, act)
@@ -659,6 +673,10 @@ class ApiMachine(RuleBasedStateMachine):
         if old is None:
             exp["status"] = "draft"  # no default date here: settle_default_date takes the server's stamp
         else:
+            if coll == "invoices" and not old.get("number"):
+                exp["status"] = "draft"  # an invoice without a number is not finalized
+            else:
+                exp["status"] = body.get("status") or old.get("status") or "draft"  # an omitted status is kept
             exp.pop("number", None)
             if old.get("number"):
                 exp["number"] = old["number"]
@@ -1262,7 +1280,7 @@ class ApiMachine(RuleBasedStateMachine):
     @rule(
         data=st.data(),
         coll=st.sampled_from(["offers", "invoices"]),
-        status=st.sampled_from(["draft", "sent", "paid", "cancelled", "accepted", "rejected"]),
+        status=st.sampled_from([None, "draft", "final", "sent", "paid", "cancelled", "accepted", "rejected"]),
         paid=DATES,
     )
     def update_doc(self, data, coll, status, paid):
@@ -1272,7 +1290,7 @@ class ApiMachine(RuleBasedStateMachine):
             return
         s = data.draw(self.actor())
         rid = data.draw(st.sampled_from(list(self.m[coll])))
-        issued = coll == "invoices" and self.m[coll][rid]["status"] != "draft"
+        issued = coll == "invoices" and self.m[coll][rid]["status"] not in ("draft", "final")  # TODO spec 1: is_issued
         if issued:
             # an issued invoice is frozen (spec 2.1): the body repeats the stored one, with at most the changeable
             # fields (due_date, notes, reference) moved, or one frozen field changed on purpose
@@ -1292,7 +1310,10 @@ class ApiMachine(RuleBasedStateMachine):
                 else copy.deepcopy(self.bodies[rid])
             )
         body.pop("paid_date", None)
-        body["status"] = status
+        if status is None:
+            body.pop("status", None)  # an omitted status keeps the old one
+        else:
+            body["status"] = status
         if status == "paid":
             body["paid_date"] = paid
         days = {date.today().isoformat()}  # the server stamps a missing date: accept the day before/after the call
@@ -1318,6 +1339,9 @@ class ApiMachine(RuleBasedStateMachine):
             return
         if self.mismatch(coll, body, self.m[coll][rid]):
             self.assert_refused_by_rule(r)
+            return
+        if (detail := self.transition_refusal(coll, body, self.m[coll][rid])) is not None:
+            assert r.status_code == 409 and r.json() == {"detail": detail}, (body.get("status"), r.status_code, r.text)
             return
         assert r.status_code == 200, r.text
         exp = self.doc_expected(coll, body, self.m[coll][rid]) | {"id": rid}
@@ -1411,7 +1435,7 @@ class ApiMachine(RuleBasedStateMachine):
         if not new.get("number"):
             new["number"] = self.next_number(coll, base.year)
         if new["status"] == "draft":
-            new["status"] = "sent"
+            new["status"] = "final" if coll == "invoices" else "sent"  # a finalized invoice is not sent yet
         if coll == "invoices":
             self.frozen.setdefault(rid, oracle.doc_totals(new, self.settings["kleinunternehmer"]))
             new.setdefault("paid_date", None)  # the key is always present on an issued invoice
@@ -1422,6 +1446,51 @@ class ApiMachine(RuleBasedStateMachine):
         self.m[coll][rid] = new
         self.bodies[rid] = {**self.bodies[rid], "status": new["status"]}
         self.dirty.add(coll)
+
+    @precondition(lambda self: self.m["invoices"])
+    @rule(
+        data=st.data(),
+        reason=st.sampled_from(["never left my hands", "  padded  ", "a" * 500, "", "   ", "a" * 501]),
+        as_token=st.booleans(),
+    )
+    def reopen(self, data, reason, as_token):
+        """POST /invoices/{id}/reopen: boss session only; sent or cancelled -> final (not sent yet), nothing else."""
+        self.tick()
+        rid = data.draw(st.sampled_from(list(self.m["invoices"]) + [DEAD_ID]))
+        live = [t for t in self.tokens if not self.tok_dead(t)]
+        if as_token and live:
+            r = self.call("POST", f"/invoices/{rid}/reopen", Session(live[0]["secret"], None, 0), json={"reason": reason},
+                          headers={"X-Forwarded-For": "10.7.0.1"})  # fmt: skip
+            assert r.status_code == 403, r.text  # session-only: an API token never reopens, whatever its scope
+            return
+        s = data.draw(self.actor())
+        r = self.call("POST", f"/invoices/{rid}/reopen", s, json={"reason": reason})
+        if (g := self.gate(s, boss_only=True)) is not None:
+            assert r.status_code == g, r.text
+            return
+        if not reason.strip() or len(reason.strip()) > 500:
+            assert r.status_code == 422, r.text  # the body is validated before the lookup
+            return
+        inv = self.m["invoices"].get(rid)
+        if inv is None:
+            assert r.status_code == 404, r.text
+            return
+        old_status = inv["status"]
+        if old_status == "paid":
+            assert r.status_code == 409 and r.json() == {"detail": "Reverse the payment first: set the status to sent."}
+            return
+        if old_status == "final":
+            assert r.status_code == 409 and r.json() == {"detail": "The invoice is not sent yet."}, r.text
+            return
+        if old_status not in ("sent", "cancelled") or not inv.get("number"):
+            assert r.status_code == 409, (old_status, r.text)
+            return
+        assert r.status_code == 200, r.text
+        new = {**inv, "status": "final"}  # number, date and every other field stay
+        self.check_record("invoices", new, r.json())
+        self.m["invoices"][rid] = new
+        self.bodies[rid] = {**self.bodies[rid], "status": "final"}
+        self.dirty.add("invoices")
 
     @precondition(lambda self: self.m["offers"] or self.m["invoices"])
     @rule(data=st.data(), coll=st.sampled_from(["offers", "invoices"]))
@@ -2499,8 +2568,8 @@ class ApiMachine(RuleBasedStateMachine):
         for year in (YEAR, YEAR - 1):
             rev = vat_out = recv = exp_cost = vat_in = Decimal(0)
             for inv in self.m["invoices"].values():
-                if inv["status"] in ("draft", "cancelled"):
-                    continue
+                if inv["status"] in ("draft", "final", "cancelled"):
+                    continue  # "final" is not issued yet: no revenue, no VAT, no receivable
                 t = self.frozen.get(inv["id"]) or oracle.doc_totals(inv, klein)
                 if inv["status"] != "paid":
                     recv += t["gross"]

@@ -9,10 +9,19 @@ from .pdf import MM, Pdf
 
 HERE = os.path.dirname(__file__)
 
+DEFAULT_INTRO_OC = {
+    "de": "Vielen Dank für Ihren Auftrag. Wir bestätigen ihn zu folgenden Bedingungen:",
+    "en": "Thank you for your order. We confirm it on the following terms:",
+}
+
 LABELS = {
     "de": dict(
         offer="Angebot",
         invoice="Rechnung",
+        order_confirmation="Auftragsbestätigung",
+        your_order="Ihre Bestellung %s vom %s",
+        your_order_nodate="Ihre Bestellung %s",
+        our_offer="Unser Angebot %s vom %s",
         number="Nummer",
         date="Datum",
         customer_no="Kundennr.",
@@ -37,12 +46,17 @@ LABELS = {
         draft="ENTWURF",
         cancelled_stamp="STORNIERT",
         cancelled_note="Diese Rechnung wurde storniert.",
+        cancelled_note_oc="Diese Auftragsbestätigung wurde storniert.",
         dear="Sehr geehrte Damen und Herren,",
         contact="Ansprechpartner",
     ),
     "en": dict(
         offer="Offer",
         invoice="Invoice",
+        order_confirmation="Order confirmation",
+        your_order="Your order %s of %s",
+        your_order_nodate="Your order %s",
+        our_offer="Our offer %s of %s",
         number="Number",
         date="Date",
         customer_no="Customer no.",
@@ -67,6 +81,7 @@ LABELS = {
         draft="DRAFT",
         cancelled_stamp="CANCELLED",
         cancelled_note="This invoice was cancelled.",
+        cancelled_note_oc="This order confirmation was cancelled.",
         dear="Dear Sir or Madam,",
         contact="Contact",
     ),
@@ -122,7 +137,7 @@ def _small_business_note(store, doc, settings) -> bool:
 
 
 def render(store, kind, doc):
-    """kind: 'offer' | 'invoice'. Returns PDF bytes."""
+    """kind: 'offer' | 'invoice' | 'order_confirmation'. Returns PDF bytes."""
     s = store.settings()
     tpl = get_template(store, doc.get("template_id") or s.get("default_template") or "classic")
     lang = doc.get("language") or tpl.get("language") or "de"
@@ -241,13 +256,30 @@ def render(store, kind, doc):
     if doc.get("title"):
         y += 16
         pdf.text(left, y, doc["title"], 10.5, True)
+    refs = []
+    if doc.get("po_number"):
+        if doc.get("po_date"):
+            refs.append(L["your_order"] % (doc["po_number"], fdate(doc["po_date"], lang)))
+        else:
+            refs.append(L["your_order_nodate"] % doc["po_number"])
+    if kind == "order_confirmation" and doc.get("offer_id"):
+        offer = store.get("offers", doc["offer_id"])
+        if offer:
+            refs.append(L["our_offer"] % (offer.get("number") or "", fdate(offer.get("date"), lang)))
+    for r in refs:
+        y += 14
+        pdf.text(left, y, r, 9.5)
     if doc.get("status") == "cancelled":
         y += 20
         pdf.text(left, y, L["cancelled_stamp"], 14, True, "#b91c1c")
         y += 13
-        pdf.text(left, y, L["cancelled_note"], 9, False, "#b91c1c")
+        note = L["cancelled_note_oc"] if kind == "order_confirmation" else L["cancelled_note"]
+        pdf.text(left, y, note, 9, False, "#b91c1c")
     y += 20
-    intro = fill(doc.get("intro") if doc.get("intro") not in (None, "") else tpl.get("intro_%s" % kind, ""))
+    tpl_intro = tpl.get("intro_%s" % kind)
+    if tpl_intro is None:
+        tpl_intro = DEFAULT_INTRO_OC[lang] if kind == "order_confirmation" else ""
+    intro = fill(doc.get("intro") if doc.get("intro") not in (None, "") else tpl_intro)
     for ln in pdf.wrap(intro, right - left, 9.5):
         pdf.text(left, y, ln, 9.5)
         y += 13

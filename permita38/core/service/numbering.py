@@ -192,6 +192,80 @@ class NumberingService:
             return "the date part of the number differs from the document date; the number counter is not moved"
         return None
 
+    def date_change_allowed(self, coll: str, number: str, old_date: date, new_date: date) -> str | None:
+        """The period text (e.g. "2026-03") when moving a numbered document from ``old_date`` to ``new_date`` would leave
+        the number's period; None when the move is fine (number not in the current pattern, or still consistent)."""
+        cfg = self.config(coll)
+        try:
+            pattern = self._pattern(cfg)
+        except ServiceError:  # a broken stored pattern never blocks a date edit
+            return None
+        if pattern.match(number) is None or not pattern.date_consistent(number, old_date):
+            return None
+        if pattern.date_consistent(number, new_date):
+            if period_key(cfg.reset, old_date) == period_key(cfg.reset, new_date):
+                return None
+            return period_key(cfg.reset, old_date)  # YYYY (yearly) or YYYY-MM (monthly)
+        if pattern.has("month"):
+            has_year = pattern.has("year") or pattern.has("yy")
+            return f"{old_date.year:04d}-{old_date.month:02d}" if has_year else f"month {old_date.month:02d}"
+        return f"{old_date.year:04d}" if pattern.has("year") else f"{old_date.year % 100:02d}"
+
+    def _invoice_sequence(
+        self, pattern: Pattern, reset: str, day: date, exclude_id: str | None
+    ) -> list[tuple[int, date, str]]:
+        """(sequence number, date, number) of the invoices in the sequence of ``day``'s period: their number is
+        produced by ``pattern`` and date-consistent. Numbers of other formats are ignored."""
+        period = period_key(reset, day)
+        out = []
+        for d in self.store.list("invoices"):
+            number, dday = d.get("number"), _parse_date(d.get("date"))
+            if not number or dday is None or (exclude_id and d.get("id") == exclude_id):
+                continue
+            if d.get("kind") == "credit_note":
+                continue  # credit notes have their own sequence and rules
+            n = pattern.match(number)
+            if n and pattern.date_consistent(number, dday) and period_key(reset, dday) == period:
+                out.append((n, dday, number))
+        return out
+
+    def date_order_violation(
+        self, coll: str, number: str, day: date, exclude_id: str | None = None, *, finalizing: bool = False
+    ) -> str | None:
+        """Invoice numbers and dates rise together: the message when an invoice ``number`` dated ``day`` would be
+        dated before its predecessor or after its successor in the sequence; None when fine (or not applicable).
+        ``exclude_id`` is the invoice itself. Only invoices are checked."""
+        if coll != "invoices":
+            return None
+        cfg = self.config(coll)
+        try:
+            pattern = self._pattern(cfg)
+        except ServiceError:  # a broken stored pattern never blocks a date edit
+            return None
+        n = pattern.match(number)
+        if n is None or not pattern.date_consistent(number, day):
+            return None
+        seq = self._invoice_sequence(pattern, cfg.reset, day, exclude_id)
+        below = [e for e in seq if e[0] < n]
+        above = [e for e in seq if e[0] > n]
+        pred = max(below, key=lambda e: (e[0], e[1])) if below else None
+        succ = min(above, key=lambda e: (e[0], -e[1].toordinal())) if above else None
+        before = pred is not None and day < pred[1]
+        after = succ is not None and day > succ[1]
+        if pred is not None and before and not after and finalizing:
+            return (
+                f"The invoice date {day.isoformat()} is before {pred[2]} ({pred[1].isoformat()}); "
+                f"date it {pred[1].isoformat()} or later."
+            )
+        parts = []
+        if pred is not None and before:
+            parts.append(f"before {pred[2]} ({pred[1].isoformat()})")
+        if succ is not None and after:
+            parts.append(f"after {succ[2]} ({succ[1].isoformat()})")
+        if not parts:
+            return None
+        return f"{number} must not be dated {' or '.join(parts)}."
+
     def observe_imported(self, coll: str, number: str, day: date) -> bool:
         """An imported document carries its own number: move the counter so the next number follows it.
 
@@ -263,6 +337,17 @@ class NumberingService:
             warnings.append(
                 {"code": "gap", "message": f"Numbers {highest + 1} to {target - 1} would be skipped (a gap)."}
             )
+        if cfg.coll == "invoices" and highest and target <= highest:
+            above = [e for e in self._invoice_sequence(new_pattern, new_reset, day, None) if e[0] >= target]
+            if above:
+                low = min(above, key=lambda e: e[0])
+                warnings.append(
+                    {
+                        "code": "date_order",
+                        "message": f"Numbers below {highest} can only be used for invoices dated on or before "
+                        f"{low[1].isoformat()}.",
+                    }
+                )
         candidate = new_pattern.format(day, target)
         if candidate in self._numbers_in_use():
             warnings.append({"code": "duplicate", "message": f"{candidate} is already used by another document."})

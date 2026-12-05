@@ -110,6 +110,11 @@ class SalesService:
                 doc["date"] = base.isoformat()  # the date it posts with is stored with it
             if not doc.get("number"):
                 doc["number"] = self.numbering.allocate(coll, base)
+                msg = None
+                if doc.get("kind") != "credit_note":  # credit notes keep their own sequence, no date order rule
+                    msg = self.numbering.date_order_violation(coll, doc["number"], base, rid, finalizing=True)
+                if msg:  # raising inside the transaction gives the number back
+                    raise ServiceError(409, msg, body={"code": "numbering.date_order"})
             if doc.get("status", "draft") == "draft":
                 doc["status"] = "final" if coll == "invoices" else "sent"
             if coll == "invoices" and not doc.get("due_date"):

@@ -2,7 +2,9 @@
 
 Status: decided (architect, 2026-11-30), maintainer answers of 2026-11-30 included. Review tier: **Full** (PNG parsing of
 outside input, invoice status = money figures). Code and test passes on Sonnet, the logic pass on Opus.
-No database migration: alpha.8 and alpha.9 open the same data folder.
+This part needs no database migration. alpha.9 also ships the customer order (PO), order confirmation and contract
+fulfilment work (`docs/specs/order-confirmation.md`, stacked branch `feat/order-confirmation`), and that work **adds a
+migration**: once upgraded, an alpha.9 data folder cannot be opened by alpha.8.
 
 ## Maintainer reports (alpha.8)
 
@@ -246,6 +248,108 @@ strictest case and therefore the safe default.
   - backend: integrity reports the warning for a final invoice dated last month and not for one dated today. The clock
     is injected or the date is computed relative to today.
   - browser: the banner shows the count for a final invoice dated in an earlier month.
+
+## R1. Decisions after review round 1 (architect, 2026-11-30)
+
+- **R1.1 Invoice target statuses.** A PUT on an invoice may only set `draft` (unnumbered), `final`, `sent`, `paid` or
+  `cancelled`. `accepted` / `rejected` on an invoice give **422** `Invoices cannot be accepted or rejected.`
+- **R1.2 Offers never take `final`.** A POST or PUT of an offer with `status: "final"` gives **422**
+  `Offers have no status final.`
+- **R1.3 Legacy numbered draft** (imported, or written by an older version) is treated like `final`:
+  - it may stay `draft` on PUT;
+  - it may go to `final`, `sent`, `paid` or `cancelled`.
+- **R1.4 Legacy unnumbered non-draft** (sent, paid or cancelled without a number): a PUT keeps its status, as on main.
+  Only an unnumbered `draft` stays forced to `draft`. The spec's "exists already" in B1 was wrong; this replaces it.
+- **R1.5 Date of a numbered invoice.**
+  - A PUT that changes `date` is refused when the stored number matches the current pattern and is date-consistent
+    for the old date but not for the new one (`pattern.date_consistent`). The response is **409**
+    `The number <n> belongs to <period>; keep the date in that period or cancel the invoice.`
+  - A number that does not match the pattern is not checked.
+  - `due_date` is not recomputed.
+- **R1.6 Tests added:**
+  - header right-alignment through `documents.render` (the `cm` x of the logo equals `right - w*k`);
+  - procurement revenue skips `final`;
+  - reopen refused for an `imported` invoice without `original_pdf`;
+  - a write-capable boss token gets 403 on reopen.
+- **R1.7 Release note:** alpha.8 opening an alpha.9 data folder counts `final` invoices as revenue and refuses to save
+  them (422). Do not go back to alpha.8 once invoices are finalized.
+- **D additions** (from the logic review, recorded in #216):
+  - the accounting initialisation `_issued` and the payment and credit-note guards test `!= "draft"`, and must exclude
+    `final`;
+  - the alpha.9 transition rules live in `RecordService.prepare_document` and must be ported to 0.5's
+    `SalesService.update_invoice`.
+
+## R2. Decisions after the re-review of R1 and G (architect, 2026-11-30)
+
+- **R2.1** `date_change_allowed` (and N's `date_order_violation`) return None when the stored pattern cannot be
+  parsed, not even leniently. They catch the `ServiceError`, so a broken pattern never blocks a date edit; it stays
+  fixable on the Numbering page.
+- **R2.2** R1.5 also refuses a date move that changes the reset period, `period_key(reset, old) != period_key(reset,
+  new)`, for a number of the current pattern, even when the number holds no date part. Example: `RE-{n:04d}` with
+  yearly reset, 2026 → 2027 gives 409. The message names the period.
+- **R2.3** Add tests:
+  - a legacy numbered draft → `paid` and → `cancelled`;
+  - R2.1 (invalid stored pattern: date edit allowed);
+  - R2.2 (pattern without year, yearly reset; `{month}-{n}` yearly; `RE-{year}-{n}` monthly).
+  - The browser period test computes "last month" relative to the date the browser reports, not the test machine's
+    `date.today()`.
+
+## N. Invoice numbers and dates rise together (maintainer rule, 2026-11-30)
+
+> Invoice numbers are strictly monotonic and in sequence not only numerically but also temporally: number 2 must
+> come after 1 in time. Invoice 1 may never be issued after 2. It may be *sent* after 2, but its official issue date
+> (the invoice `date`) must be earlier or the same.
+
+**Rule.** Within one number sequence of invoices, a higher sequence number never carries an earlier `date`. For every
+numbered invoice X:
+
+`date(predecessor) <= date(X) <= date(successor)`
+
+- The **predecessor** is the invoice with the largest sequence number below X's; the **successor** has the smallest
+  one above.
+- Cancelled invoices are part of the sequence; they keep number and date. Equal dates are allowed.
+- **The sequence** is the invoices (only `invoices`, also with `numbering_shared`) whose number the current invoice
+  pattern produces and is date-consistent for (`Pattern.match` + `date_consistent`), in the same reset period
+  (`period_key(reset, date)`). Numbers of another format (legacy, imported originals) are ignored.
+- Sending date is irrelevant: `final` → `sent` may happen in any order.
+
+**Where it is enforced** (409, code `numbering.date_order`, message
+`<number> must not be dated before <predecessor number> (<date>) or after <successor number> (<date>).`, naming only
+the side that is violated):
+
+1. **Finalize of an invoice.** It runs in the finalize transaction after the number is allocated. On violation the
+   whole finalize rolls back, so the number is given back and the sequence stays gapless.
+   - The usual case is a draft dated earlier than the last issued invoice. The message then says
+     `The invoice date <d> is before <predecessor> (<date>); date it <date> or later.`
+2. **PUT of a numbered invoice that changes `date`.** It runs in addition to R1.5.
+3. **`PUT /api/numbering` going backwards** (next number below the highest in the period). There is no refusal, but
+   an extra warning `date_order`: `Numbers below <highest> can only be used for invoices dated on or before
+   <date of the lowest used number above the new next number>.` It joins the existing confirm flow.
+4. **`permita38 check-db`** (integrity) reports existing violations as a **warning** `numbering.date_order`, one
+   finding per inverted neighbour pair. Old or imported data is never refused, only reported.
+
+The rule is implemented once, as `NumberingService.date_order_violation(coll, number, day, exclude_id=None) -> str |
+None` (the message, or None). It is used by sales (finalize), records (PUT) and integrity. Only `coll == "invoices"`
+is checked. Offers and order confirmations are not bound by it.
+
+**Web** (`web/app2.js`): when *Finalize & number* gets this 409, a confirm offers
+`The invoice date is before the last issued invoice (<number>, <date>). Set the date to <that date or today, whichever
+is later> and finalize?`. Yes → PUT the new date, then finalize again. No → nothing changes. Other 409s keep the
+error toast.
+
+**Tests:**
+- Backend `tests/backend/test_invoice_date_order.py`, all with fake data and a fixed pattern `RE-{year}-{n:04d}`
+  (yearly):
+  - finalize a draft dated before the last invoice → 409, the counter is unchanged (the next finalize with a good
+    date gets the same number);
+  - equal date → OK;
+  - PUT moving 0002 before 0001 or after 0003 → 409; moving within the bounds → OK;
+  - a cancelled invoice counts as a neighbour;
+  - a number of another format is ignored;
+  - `reset: never` spans years;
+  - a backwards numbering change produces the `date_order` warning;
+  - integrity reports an inverted pair as a warning.
+- Browser: finalize of a back-dated draft shows the confirm, and Yes finalizes with the corrected date.
 
 ## E. Work packages
 
