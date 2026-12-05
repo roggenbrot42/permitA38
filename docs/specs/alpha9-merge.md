@@ -1,0 +1,97 @@
+# Specification: merging 0.4.0-alpha.9 into the VAT + accounting release (#196)
+
+Status: architect decision (Opus), 2026-12-05. This settles `alpha9-fixes.md` section D, its open problem, G's
+gate (#216) and `order-confirmation.md` section 8 for v0.5.0-alpha.1. Review tier: **Full** (money, VAT, numbering,
+migrations).
+
+## 1. Issued = posted
+
+* An invoice is **issued** when it has an issue snapshot and an `issue` journal entry. Statuses `draft` and
+  `final` are never issued. A legacy numbered `draft` (R1.3) counts as `final`.
+* **Finalize** (`draft` → `final`) assigns the number and posts nothing. It also takes no snapshot. A `final` invoice
+  stays editable (alpha.9 B1). The credit-notes-payments freeze ("every invoice whose status is not `draft`") now
+  reads "every issued invoice".
+* **Mark as sent** (`final` → `sent`) is the issue event: snapshot, `issue` posting and the derived fields. The
+  snapshot and posting rules are unchanged from `credit-notes-payments.md` and `accounting.md` section 9.1; only the
+  trigger moves.
+* **`final` → `paid` directly** issues first, then records a payment of the open amount dated today, in one
+  transaction. Where the 0.5 PUT path already translates `status: paid` into a payment (E9), that translation is
+  reused; where it does not, the merge adds it. A stored `paid` without payment rows remains only for legacy data.
+* **`final` → `cancelled`** posts nothing and takes no snapshot. The invoice was never issued. Its number stays taken
+  and is documented by the cancelled record, which still carries the CANCELLED stamp. No storno credit note is made.
+* **`sent`/`paid`/`cancelled` of an issued invoice** keep the 0.5 rules: correction only through credit notes and
+  payments, and a storno credit note is the only way back.
+
+## 2. Reopen
+
+`POST /api/invoices/{id}/reopen` (alpha.9 B1) is allowed only when the invoice is **not issued**. That covers a
+`cancelled` invoice that went there from `final`, and any invoice in a data folder whose accounting is not
+initialised. Before initialisation nothing is posted; the initialisation replay treats `final` like `draft`.
+
+For an issued invoice it returns **409** `This invoice is posted. Issue a credit note (storno) instead of reopening
+it.` All of alpha.9's other reopen rules stay: boss only, session only, reason, the `numbering_log` row, and the
+refusal of imported originals.
+
+## 3. Gates for `final` invoices (G, #216)
+
+While an invoice in `final` (or a legacy numbered `draft`) has its `date` in the period, these return **409**
+`N finalized invoice(s) not sent are dated in <period>: mark them as sent or cancel them first.`, with the body key
+`final_invoices: [{id, number, date}]`:
+
+* finalising a VAT return for that period;
+* locking a month, by hand or through a return;
+* closing the year (accrual) or ending the year (EÜR), for any month of the year.
+
+ZM reports are gated the same way, because an EU-service invoice in `final` is not in them.
+
+**Mark as sent into a locked period.** The gates make this impossible for new data. It can still happen with legacy
+data, such as a numbered `draft` written by an older version into a month that is now locked. In that case the
+normal late-document rule applies (`accounting.md` sections 7 and 11): the booking date is the first open day, and
+the VAT date moves to the first open day. No new 409.
+
+alpha.9's warning banners and the check-db warning `invoice.final_past_period` stay. With accounting initialised, the
+banners use the year's VAT frequency instead of the calendar month. This is optional in this merge; when it is not
+done, the calendar month stays, which is the stricter rule.
+
+## 4. Order confirmations
+
+* Order confirmations are never posted, and they never count as money (order-confirmation section 8).
+* The contract's "all paid" (order-confirmation section 3.6) is derived from the invoices' `open_amount` ≤ 0 when the
+  invoice is issued, not from status `paid`. A `final` or `draft` invoice is not paid.
+* Money in their API responses is decimal strings, like every endpoint in 0.5. The money guards and the API models
+  of the randomized suites must cover the new routes.
+* The order-confirmation number sequence (AB-) and the credit-note sequence are separate document types on the
+  numbering page. Both stay.
+
+## 5. Migrations
+
+main's chain ends with `cfee8235` (`0019-order_confirmations`). The first accounting migration (`0019-accounting_journal`)
+gets `-- requires: cfee8235` in all three dialect folders. Nothing else in the migration files changes.
+
+The accounting files are renamed `0020-accounting_journal`, `0021-accounting_documents`, `0022-accounting_row_state`
+and `0023-year_closing_hash`, so the ordinals stay unique. Their ids stay. Tests that name the files are adapted.
+
+## 6. Web
+
+* The step buttons replace the status select (alpha.9 W).
+  * **Mark as sent** on a `final` invoice issues it (section 1).
+  * **Mark as paid** on an issued invoice keeps alpha.9's button. It PUTs `paid`, which the server translates into
+    a payment of the open amount dated today. The payments panel stays for partial payments and other dates.
+* **Back to not sent…** is shown only when the invoice is not issued (`issued` derived field false). Otherwise the
+  editor shows the credit-note actions as in 0.5.
+* The read-only editor of an issued invoice (0.5 W1) applies from `sent` on. A `final` invoice uses alpha.9's
+  editable editor with the "not sent" banner.
+
+## 7. Tests (merge work package)
+
+* **Oracle:**
+  * finalize → `final`: no journal entry, no snapshot.
+  * Mark as sent → one `issue` entry, identical to the former finalize posting (A1 numbers).
+  * `final` → `paid` → `issue` plus payment entries.
+  * `final` → `cancelled` → no entry.
+* Reopen: 409 when issued; allowed for a `final` → `cancelled` invoice and before initialisation.
+* Gates: VAT return finalise, month lock, year closing / year end and ZM give 409 with a `final` invoice in the
+  period, and succeed after mark as sent or cancel.
+* The stateful model learns: posting at mark sent; reopen refused when posted; the gates.
+* Migrations: the chain is valid (one head), and a migrated database equals `schema.py`.
+* Order confirmations: money guards are green, and the randomized API models are updated.
