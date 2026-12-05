@@ -282,7 +282,7 @@ class SalesService:
             if action == "pay" and d0.open_cents > 0:
                 self.payments.record(
                     rid,
-                    date=str(data["paid_date"])[:10],
+                    date=str(data.get("paid_date") or date.today().isoformat())[:10],
                     amount=Decimal(d0.open_cents) / 100,
                     note=PAID_NOTE,
                     user=me,
@@ -314,11 +314,9 @@ class SalesService:
         if old.get("kind") == "credit_note":
             raise ServiceError(409, FROZEN_MESSAGE)
         if req == "paid":
-            if not paid_date:
-                raise ServiceError(422, "paid_date is required when the invoice is marked as paid")
             if d0.open_cents <= 0:
                 return None
-            paid_on = str(paid_date)[:10]
+            paid_on = str(paid_date)[:10] if paid_date else date.today().isoformat()
             if paid_on < str(old.get("date") or "")[:10]:
                 raise ServiceError(422, "The payment date cannot be before the invoice date")
             if paid_on > date.today().isoformat():

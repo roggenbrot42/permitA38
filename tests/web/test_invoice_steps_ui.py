@@ -181,11 +181,6 @@ def test_offer_keeps_its_status_select(browser, srv):
     ctx.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="OPEN (production): the web 'Mark as paid' PUTs status paid without paid_date, but sales._status_action "
-    "answers 422 'paid_date is required' (alpha9-merge.md 1/6: the server should record a payment dated today)",
-)
 def test_mark_as_paid_button_records_payment_dated_today(browser, srv):
     iid = _draft(srv, "invoices")
     assert httpx.post(srv.base + f"/api/invoices/{iid}/finalize", headers=_hdr(srv), json={}).status_code == 200

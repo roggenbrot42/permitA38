@@ -99,6 +99,25 @@ def test_final_to_paid_without_a_date_pays_today(repo, sales):
     assert out["open_amount"] == "0.00" and out["paid_date"] == date.today().isoformat()
 
 
+def test_sent_to_paid_without_a_date_pays_the_open_amount_today(repo, sales):
+    inv = a1_final(repo, sales)
+    sent = sales.update_invoice(BOSS, inv["id"], {**inv, "status": "sent"})
+    assert sent["status"] == "sent"
+    out = sales.update_invoice(BOSS, inv["id"], {"status": "paid"})
+    assert out["status"] == "paid" and out["open_amount"] == "0.00" and out["paid_date"] == date.today().isoformat()
+    (row,) = repo.find("payments", document_id=inv["id"])
+    assert row["amount_cents"] == 119000 and row["date"] == date.today().isoformat()
+
+
+def test_sent_to_paid_before_the_invoice_date_is_422(repo, sales):
+    inv = a1_final(repo, sales)
+    sales.update_invoice(BOSS, inv["id"], {**inv, "status": "sent"})
+    with pytest.raises(ServiceError) as exc:
+        sales.update_invoice(BOSS, inv["id"], {"status": "paid", "paid_date": "2026-01-13"})
+    assert exc.value.status == 422
+    assert repo.find("payments", document_id=inv["id"]) == []
+
+
 def test_final_to_paid_date_rules_roll_everything_back(repo, sales):
     inv = a1_final(repo, sales)
     for bad in ("2026-01-13", "2999-01-01"):

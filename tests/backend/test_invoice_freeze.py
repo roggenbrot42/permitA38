@@ -240,11 +240,12 @@ def test_paid_when_nothing_is_open_is_a_no_op(boss_client, cust, store):
     assert put(boss_client, inv, status="paid", paid_date="2026-02-09").status_code == 409  # another date: a change
 
 
-def test_paid_without_paid_date_is_422(boss_client, cust, store):
+def test_paid_without_paid_date_pays_today(boss_client, cust, store):
     inv = issue(boss_client, cust)
     r = boss_client.put(f"/api/invoices/{inv['id']}", json={"status": "paid"})
-    assert r.status_code == 422, r.text
-    assert store.find("payments", document_id=inv["id"]) == []
+    assert r.status_code == 200, r.text
+    (row,) = store.find("payments", document_id=inv["id"])
+    assert row["date"] == TODAY and r.json()["open_amount"] == "0.00"
 
 
 def test_paid_on_an_invoice_with_a_partial_payment_pays_the_rest(boss_client, cust, store):
