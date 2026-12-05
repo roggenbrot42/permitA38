@@ -20,7 +20,7 @@ def test_add_line_on_new_document(make_page, live_server, api):
     assert page.locator('[data-l="0"][data-k="description"]').input_value() == "first line"
 
 
-def test_mark_paid_sets_paid_date(make_page, live_server, api):
+def test_record_payment_marks_paid_with_date(make_page, live_server, api):
     from datetime import date
 
     api.setup_boss()
@@ -30,14 +30,18 @@ def test_mark_paid_sets_paid_date(make_page, live_server, api):
     page, _ = make_page(token=api.http.headers["Authorization"].split()[1])
     page.goto(live_server.url + f"/#/doc/invoices/{inv['id']}")
     page.wait_for_selector("#d_totals")
-    page.click("[data-a=docMarkSent]")  # finalize gives "not sent"; the next step is "Mark as sent"
+    # finalize gives "not sent"; Mark as sent issues it (frozen), then the payments panel records the payment
+    page.click("[data-a=docMarkSent]")
     page.wait_for_selector("[data-a=docMarkPaid]")
-    page.click("[data-a=docMarkPaid]")
-    page.wait_for_selector("#f_paid_date")
+    assert page.locator("select[data-change=docStatus]").count() == 0
+    # the payments panel records the open amount dated today (the "Mark as paid" button: see test_invoice_steps_ui)
+    page.click("[data-a=payRecord]")
+    page.wait_for_selector("#f_amount")
     page.click("#m-save")
-    page.wait_for_timeout(800)
+    page.wait_for_selector("#f_amount", state="detached")
+    page.wait_for_timeout(300)
     rec = api.get(f"/invoices/{inv['id']}")
-    assert rec["status"] == "paid"
+    assert rec["status"] == "paid" and rec["open_amount"] == "0.00"
     assert rec.get("paid_date") == date.today().isoformat()
 
 
@@ -48,10 +52,11 @@ def test_vat_rounding_is_half_up(api):
     cust = api.post("/customers", {"name": "Kunde Zwei"})
     inv = api.post("/invoices", {"customer_id": cust["id"], "lines": [{"description": "x", "qty": 1, "price": 621.5}]})
     inv = api.post(f"/invoices/{inv['id']}/finalize")
+    inv = api.http.put(f"/invoices/{inv['id']}", json={**inv, "status": "sent"}).json()  # issues it
     inv["status"], inv["paid_date"] = "paid", date.today().isoformat()
     r = api.http.put(f"/invoices/{inv['id']}", json=inv)
     assert r.status_code == 200, r.text
-    assert api.get("/finance", year=date.today().year)["totals"]["vat_out"] == 118.09
+    assert api.get("/finance", year=date.today().year)["totals"]["vat_out"] == "118.09"
 
 
 def test_unknown_document_shows_not_found(make_page, live_server, api):
@@ -86,7 +91,7 @@ def test_negative_expense_is_rejected_and_credit_notes_do_not_break_money_page(m
 
     api.setup_boss()
     today = date.today().isoformat()
-    r = api.http.post("/expenses", json={"date": today, "net": -5000.0, "vat": 0, "vendor": "Gutschrift"})
+    r = api.http.post("/expenses", json={"date": today, "net": "-5000.00", "vat": "0.00", "vendor": "Gutschrift"})
     assert r.status_code == 422, r.text
     cust = api.post("/customers", {"name": "Gutschrift GmbH"})
     inv = api.post(

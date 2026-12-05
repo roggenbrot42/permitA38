@@ -1,5 +1,7 @@
 """Order confirmations: PO route, offer -> order confirmation, finalize, transitions, delete (spec order-confirmation 3)."""
 
+from datetime import date
+
 import pytest
 
 PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
@@ -144,7 +146,7 @@ def test_to_order_confirmation_copies_the_offer(boss_client, sent_offer, cust):
     assert (oc["title"], oc["reference"]) == ("Demo job", "REF-1")
     assert (oc["po_number"], oc["po_date"], oc["po_attachment"]) == ("PO-4711", "2026-03-01", att)
     assert (oc["service_from"], oc["service_to"]) == ("2026-03-02", "2026-03-27")
-    assert oc["lines"][0]["description"] == "Work" and oc["lines"][0]["amount"] == 1000
+    assert oc["lines"][0]["description"] == "Work" and oc["lines"][0]["amount"] == "1000.00"
     assert boss_client.get("/api/order_confirmations").json()[0]["id"] == oc["id"]
 
 
@@ -329,6 +331,23 @@ def test_accept_works_on_an_accepted_offer_but_not_twice(boss_client, sent_offer
     assert len(boss_client.get("/api/projects").json()) == 1
 
 
+def mark_sent(client, iid):
+    """Mark a finalized invoice as sent (alpha.9's step button: a PUT of the status)."""
+    inv = client.get(f"/api/invoices/{iid}").json()
+    body = {k: v for k, v in inv.items() if k not in ("id", "created", "updated")}
+    r = client.put(f"/api/invoices/{iid}", json={**body, "status": "sent"})
+    assert r.status_code == 200, r.text
+
+
+def mark_paid(client, iid, **extra):
+    """Mark an issued invoice as paid the 0.5 way: the server books a payment of the open amount (the legacy
+    ``paid`` request, alpha9-merge.md 6)."""
+    inv = client.get(f"/api/invoices/{iid}").json()
+    body = {k: v for k, v in inv.items() if k not in ("id", "created", "updated")}
+    r = client.put(f"/api/invoices/{iid}", json={**body, "status": "paid", "paid_date": date.today().isoformat(), **extra})
+    assert r.status_code == 200, r.text
+
+
 def test_order_confirmations_change_neither_vat_nor_open_receivables(boss_client, cust, make_oc):
     def invoice(status, **extra):
         body = {
@@ -340,17 +359,18 @@ def test_order_confirmations_change_neither_vat_nor_open_receivables(boss_client
         assert inv.status_code == 200, inv.text
         fin = boss_client.post(f"/api/invoices/{inv.json()['id']}/finalize")
         assert fin.status_code == 200, fin.text
-        upd = boss_client.put(f"/api/invoices/{inv.json()['id']}", json={**fin.json(), "status": status, **extra})
-        assert upd.status_code == 200, upd.text
+        mark_sent(boss_client, inv.json()["id"])
+        if status == "paid":
+            mark_paid(boss_client, inv.json()["id"], **extra)
 
     invoice("sent")  # open: 1190 gross
     invoice("paid", paid_date="2026-03-20")  # paid: 190 VAT out
     before = boss_client.get("/api/finance?year=2026").json()
-    assert before["open_receivables"] == 1190.0 and before["totals"]["vat_out"] == 190.0
+    assert before["open_receivables"] == "1190.00" and before["totals"]["vat_out"] == "190.00"
     make_oc()  # a numbered confirmation (lines worth 1000 net) dated in the same year
     make_oc(finalize=False)
     after = boss_client.get("/api/finance?year=2026").json()
-    assert after["open_receivables"] == 1190.0 and after["totals"]["vat_out"] == 190.0
+    assert after["open_receivables"] == "1190.00" and after["totals"]["vat_out"] == "190.00"
     assert after == before
 
 
@@ -371,9 +391,8 @@ def test_main_path_leaves_the_invoice_on_the_contracts_project(boss_client, sent
     iid = inv.json()["id"]
     fin = boss_client.post(f"/api/invoices/{iid}/finalize")
     assert fin.status_code == 200, fin.text
-    for status in ("sent", "paid"):
-        body = {**boss_client.get(f"/api/invoices/{iid}").json(), "status": status}
-        assert boss_client.put(f"/api/invoices/{iid}", json=body).status_code == 200
+    mark_sent(boss_client, iid)
+    mark_paid(boss_client, iid)
     got = boss_client.get(f"/api/invoices/{iid}").json()
     assert (got["status"], got["project_id"]) == ("paid", pid)
 
@@ -509,9 +528,8 @@ def test_main_path_reaches_ready_in_the_closing_route(boss_client, sent_offer):
     cid = boss_client.post(f"/api/offers/{off['id']}/accept").json()["contract"]["id"]
     iid = boss_client.post(f"/api/offers/{off['id']}/to-invoice").json()["id"]
     assert boss_client.post(f"/api/invoices/{iid}/finalize").status_code == 200
-    for status in ("sent", "paid"):
-        body = {**boss_client.get(f"/api/invoices/{iid}").json(), "status": status}
-        assert boss_client.put(f"/api/invoices/{iid}", json=body).status_code == 200
+    mark_sent(boss_client, iid)
+    mark_paid(boss_client, iid)
     got = boss_client.get("/api/contracts/closing").json()[cid]
     assert (got["value"], got["invoiced"], got["open"]) == ("1000.00", "1000.00", "0.00")
     assert got["all_paid"] is True and got["ready"] is True

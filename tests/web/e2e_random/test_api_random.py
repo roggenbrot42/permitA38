@@ -13,16 +13,20 @@ import string
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 import httpx
 import pytest
 
 from .conftest import PASSWORD, Api
 from .helpers import (
+    MONEY_KEYS,
     company,
+    dec,
     env_int,
     money,
+    money_eq,
+    money_in,
     pick_weighted,
     report_failure,
     seeds_from_env,
@@ -48,7 +52,16 @@ def make_token(sub: str, secret: str = SECRET, exp_in: int = 3600, alg: str = "H
     return f"{head}.{body}.{sig if alg != 'none' else ''}"
 
 
-def same(a, b) -> bool:
+def _as_float(v):
+    try:
+        return float(v)
+    except ValueError:
+        return v  # junk text that a fuzz payload stored; the date/number checks do not apply
+
+
+def same(a, b, key: str = "") -> bool:
+    if key in MONEY_KEYS:  # responses carry money as decimal strings; the model keeps what was sent
+        return money_eq(a, b)
     if isinstance(a, float) or isinstance(b, float):
         return a is not None and b is not None and abs(float(a) - float(b)) < 1e-9
     return a == b
@@ -61,7 +74,9 @@ class ApiSim:
         self.member_id = member.get("/auth/me")["id"]
         self.model: dict[str, dict[str, dict]] = {c: {} for c in COLLS}
         self.docs: dict[str, dict[str, dict]] = {"offers": {}, "invoices": {}}
+        self.doc_projects: set[str] = set()  # projects used by offers and invoices, which the model does not track
         self.numbers = {"offers": 0, "invoices": 0, "order_confirmations": 0}
+        self.credit_notes = 0  # numbered credit notes (storno, partial); they are documents in /invoices too
         self.ordered: set[str] = set()  # offers that already went through the order-confirmation path
         self.timer_running = False
         self.log: list[str] = []
@@ -82,7 +97,7 @@ class ApiSim:
             b = {
                 "name": company(r, self.n),
                 "city": r.choice(["Köln", "Bonn", None]),
-                "rate": r.choice([None, 60.5, 100]),
+                "rate": money_in(r, r.choice([None, 60.5, 100])),
             }
         elif coll == "projects":
             cid = r.choice(self.ids("customers") or [None])
@@ -90,14 +105,14 @@ class ApiSim:
                 "name": f"Projekt {self.n}",
                 "customer_id": cid,
                 "kind": "customer" if cid else "internal",
-                "rate": r.choice([None, 75, 99.5]),
+                "rate": money_in(r, r.choice([None, 75, 99.5])),
                 "budget_hours": r.choice([None, 20, 100.5]),
             }
         elif coll == "tasks":
             b = {
                 "project_id": r.choice(self.ids("projects")),
                 "name": f"Aufgabe {self.n}",
-                "rate": r.choice([None, 150]),
+                "rate": money_in(r, r.choice([None, 150])),
             }
         elif coll == "entries":
             d = week_start(self.today) - timedelta(days=r.randint(0, 6))
@@ -116,8 +131,8 @@ class ApiSim:
         elif coll == "expenses":
             b = {
                 "date": self.today.isoformat(),
-                "net": r.randint(1, 900) / 4,
-                "vat": r.choice([0, 1.9]),
+                "net": money_in(r, r.randint(1, 900) / 4),
+                "vat": money_in(r, r.choice([0, 1.9])),
                 "vendor": f"V{self.n}",
                 "category": r.choice(["Other", "Travel"]),
                 "deductible": r.choice([100, 70]),
@@ -203,9 +218,13 @@ class ApiSim:
     def op_delete(self):
         coll = self.rng.choice([c for c in COLLS if self.model[c]])
         rid = self.rng.choice(self.ids(coll))
+        if coll == "customers" and any(d["customer"] == rid for k in self.docs for d in self.docs[k].values()):
+            self.say(f"delete customers {rid} skipped: offers or invoices use it")  # not tracked by the model
+            return
         r = self.boss.http.delete(f"/{coll}/{rid}")
-        if coll == "projects" and any(
-            rec.get("project_id") == rid for c in COLLS for rec in self.model[c].values()
+        if coll == "projects" and (
+            rid in self.doc_projects
+            or any(rec.get("project_id") == rid for c in COLLS for rec in self.model[c].values())
         ):  # a project is deleted only when nothing uses it
             assert r.status_code == 409, (coll, r.status_code, r.text)
             assert "archive it instead" in r.json()["detail"], r.text
@@ -213,7 +232,7 @@ class ApiSim:
             self.say(f"delete {coll} {rid} refused: still used")
             self.check(coll)
             return
-        assert r.status_code == 204, (coll, r.status_code)
+        assert r.status_code == 204, (coll, r.status_code, r.text)
         del self.model[coll][rid]
         assert self.boss.http.get(f"/{coll}/{rid}").status_code == 404
         assert self.boss.http.delete(f"/{coll}/{rid}").status_code == 204  # idempotent
@@ -226,7 +245,7 @@ class ApiSim:
         for rid, exp in self.model[coll].items():
             rec = listing[rid]
             for k, v in exp.items():
-                assert same(rec.get(k), v), (coll, rid, k, rec.get(k), v)
+                assert same(rec.get(k), v, k), (coll, rid, k, rec.get(k), v)
         if listing:  # single GET agrees with the listing
             rid = self.rng.choice(list(listing))
             assert self.boss.get(f"/{coll}/{rid}") == listing[rid]
@@ -240,11 +259,13 @@ class ApiSim:
                 "description": f"Pos {i}",
                 "qty": r.choice([1, 2, 2.5, 7.25]),
                 "unit": "h",
-                "price": r.choice([20, 33.33, 99.99, 150]),
+                "price": money_in(r, r.choice([20, 33.33, 99.99, 150])),
             }
             for i in range(r.randint(1, 4))
         ]
         body = {"customer_id": cid, "title": f"{kind} {self.n}", "lines": lines, "status": "paid", "number": "HACK-1"}
+        if kind == "invoices" and r.random() < 0.5:
+            body["tax_treatment"] = "standard"  # the select on a draft; the reserved treatments are refused (below)
         if kind == "offers":
             body.update(po_number="HACK-PO", po_date="2001-01-01", po_attachment="abcdef12.pdf")
         return body
@@ -263,7 +284,8 @@ class ApiSim:
             assert not any(k.startswith("po_") for k in d), d
         for src, dst in zip(b["lines"], d["lines"], strict=True):
             exact = money(Decimal(str(src["qty"])) * Decimal(str(src["price"])))
-            assert abs(money(dst["amount"]) - exact) <= Decimal("0.01"), (src, dst)  # float rounding tolerance
+            assert dst["amount"] == exact, (src, dst)
+            assert money_eq(dst["price"], src["price"]), (src, dst)
         self.docs[kind][d["id"]] = {
             "lines": b["lines"],
             "status": "draft",
@@ -292,8 +314,8 @@ class ApiSim:
         self.docs[kind][rid].update(status=want, number=d["number"])
         pdf = self.boss.http.get(f"/{kind}/{rid}/pdf")
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF") and "pdf" in pdf.headers["content-type"]
-        # editing never changes the number; the client cannot rewrite it
         number = d["number"]
+        # editing never changes the number; the client cannot rewrite it (a "final" invoice is still editable, issued only at Mark as sent)
         d["number"], d["title"] = "HACK-2", "geändert"
         if kind == "offers":
             d.update(po_number="HACK-PO", po_date="2001-01-01")
@@ -302,6 +324,26 @@ class ApiSim:
         if kind == "offers":
             assert not any(k.startswith("po_") for k in r.json()), r.json()
         self.say(f"{kind} finalize {rid} -> {number}")
+
+    def check_frozen_invoice(self, rid, d):
+        """An issued invoice is frozen (credit-notes-payments.md 2.1): frozen fields and delete are 409, the allowed
+        fields (due date, notes, reference, status label) still change, a whole-record PUT of unchanged values is fine."""
+        number = d["number"]
+        other = "anderer Titel" if d.get("title") != "anderer Titel" else "noch ein Titel"  # a final invoice was edited
+        r = self.boss.http.put(f"/invoices/{rid}", json={**d, "number": "HACK-2", "title": other})
+        assert r.status_code == 409, ("frozen title", r.status_code, r.text)
+        r = self.boss.http.put(f"/invoices/{rid}", json={**d, "status": "cancelled"})
+        assert r.status_code == 409, ("cancelled is derived", r.status_code, r.text)
+        assert self.boss.http.delete(f"/invoices/{rid}").status_code == 409, "an issued invoice cannot be deleted"
+        r = self.boss.http.put(f"/invoices/{rid}", json=d)
+        assert r.status_code == 200 and r.json()["number"] == number, (r.status_code, r.text)
+        r = self.boss.http.put(f"/invoices/{rid}", json={**d, "notes": f"Notiz {self.n}", "reference": f"PO-{self.n}"})
+        assert r.status_code == 200, r.text
+        got = r.json()
+        assert got["number"] == number and got["notes"] == f"Notiz {self.n}" and got["title"] == d["title"], got
+        self.n += 1
+        for k in ("paid_amount", "open_amount"):
+            assert isinstance(got[k], str), (k, got[k])  # money as decimal strings
 
     def put_status(self, rid, status, **extra):
         inv = self.boss.get(f"/invoices/{rid}")
@@ -322,6 +364,7 @@ class ApiSim:
         r = self.put_status(rid, "sent")
         assert r.status_code == 200 and r.json()["status"] == "sent", r.text
         self.docs["invoices"][rid]["status"] = "sent"
+        self.check_frozen_invoice(rid, r.json())  # issued at Mark as sent: frozen from here on
         self.say(f"invoice {rid} marked as sent")
         self.check_finance()
 
@@ -333,13 +376,16 @@ class ApiSim:
         rid = self.rng.choice(numbered)
         old = self.docs["invoices"][rid]["status"]
         draft = self.put_status(rid, "draft")
-        assert draft.status_code == 409 and draft.json() == {"detail": "A numbered invoice cannot go back to draft."}, (
-            old,
-            draft.text,
-        )
+        issued = bool(self.boss.get(f"/invoices/{rid}").get("issued"))
+        if issued:  # an issued invoice: the frozen-record refusal comes first (a 409 either way)
+            assert draft.status_code == 409, (old, draft.text)
+        else:
+            assert draft.status_code == 409 and draft.json() == {
+                "detail": "A numbered invoice cannot go back to draft."
+            }, (old, draft.text)
         if old != "final":
             r = self.put_status(rid, "final")
-            assert r.status_code == 409 and "reopen" in r.json()["detail"], (old, r.text)
+            assert r.status_code == 409 and (issued or "reopen" in r.json()["detail"]), (old, r.text)
         keep = self.put_status(rid, None)
         assert keep.status_code == 200 and keep.json()["status"] == old, (old, keep.text)
         assert self.boss.get(f"/invoices/{rid}")["status"] == old
@@ -351,21 +397,29 @@ class ApiSim:
             return
         rid = self.rng.choice(list(invoices))
         d = invoices[rid]
-        if d["status"] == "sent" and self.rng.random() < 0.4:
-            assert self.put_status(rid, "cancelled").status_code == 200
+        if d["status"] == "final" and self.rng.random() < 0.4:  # never issued: cancelling posts and freezes nothing
+            r = self.put_status(rid, "cancelled")
+            assert r.status_code == 200 and r.json()["status"] == "cancelled" and not r.json().get("issued"), r.text
             d["status"] = "cancelled"
+            d["credited"] = False
+        elif d["status"] == "sent" and self.rng.random() < 0.3:  # issued: only credit notes and payments cancel it
+            assert self.put_status(rid, "cancelled").status_code == 409
         path = f"/invoices/{rid}/reopen"
         assert self.member.http.post(path, json={"reason": "member"}).status_code == 403, "boss only"
         for bad in ("", "   ", "x" * 501):
             assert self.boss.http.post(path, json={"reason": bad}).status_code == 422, bad
         assert self.boss.http.post(f"/invoices/{'deadbeef0000'}/reopen", json={"reason": "x"}).status_code == 404
         r = self.boss.http.post(path, json={"reason": "  never left my hands  "})
-        if d["status"] in ("sent", "cancelled"):
+        if d["status"] == "cancelled" and d.get("credited"):  # storno credit note exists: reverse it, not reopen
+            assert r.status_code == 409, r.text
+        elif d["status"] in ("sent", "cancelled"):  # issued but not posted (accounting off), or never issued
             assert r.status_code == 200 and r.json()["status"] == "final", r.text
             assert r.json()["number"] == d["number"], "the number stays"
+            assert not r.json().get("issued"), "reopening an unposted invoice removes the snapshot"
             d["status"] = "final"
+            d["credited"] = False
         elif d["status"] == "paid":
-            assert r.status_code == 409 and "Reverse the payment" in r.json()["detail"], r.text
+            assert r.status_code == 409, r.text  # payments exist
         elif d["status"] == "final":
             assert r.status_code == 409 and r.json() == {"detail": "The invoice is not sent yet."}, r.text
         else:
@@ -374,15 +428,78 @@ class ApiSim:
         self.check_finance()
 
     def op_doc_pay(self):
-        sent = [i for i, d in self.docs["invoices"].items() if d["status"] in ("sent", "final")]
+        """Paid comes from recording payments (credit-notes-payments.md 3), never from a status select."""
+        sent = [i for i, d in self.docs["invoices"].items() if d["status"] == "sent"]
         if not sent:
             return
         rid = self.rng.choice(sent)
         inv = self.boss.get(f"/invoices/{rid}")
-        inv["status"], inv["paid_date"] = "paid", self.today.isoformat()
-        assert self.boss.http.put(f"/invoices/{rid}", json=inv).status_code == 200
+        open_amt = Decimal(inv["open_amount"])
+        assert inv["status"] == "sent" and open_amt > 0 and inv["paid_amount"] == "0.00", inv
+        today = self.today.isoformat()
+        if open_amt >= Decimal("0.02") and self.rng.random() < 0.3:  # a part first: the invoice stays open
+            part = (open_amt / 2).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+            r = self.boss.http.post(f"/invoices/{rid}/payments", json={"date": today, "amount": str(part)})
+            assert r.status_code == 201, r.text
+            mid = self.boss.get(f"/invoices/{rid}")
+            assert mid["status"] == "sent" and mid["paid_amount"] == money(part), mid
+            assert Decimal(mid["open_amount"]) == open_amt - part, mid
+            open_amt -= part
+        r = self.boss.http.post(
+            f"/invoices/{rid}/payments", json={"date": today, "amount": money_in(self.rng, str(open_amt))}
+        )
+        assert r.status_code == 201, r.text
+        done = self.boss.get(f"/invoices/{rid}")
+        assert done["status"] == "paid" and done["open_amount"] == "0.00" and done["paid_date"] == today, done
+        assert self.boss.http.delete(f"/invoices/{rid}").status_code == 409
         self.docs["invoices"][rid]["status"] = "paid"
-        self.say(f"invoice {rid} paid")
+        self.say(f"invoice {rid} paid by payment")
+        self.check_finance()
+
+    def op_doc_credit(self):
+        """Credit notes on an unpaid issued invoice: storno, partial or write-off (credit-notes-payments.md 4)."""
+        sent = [i for i, d in self.docs["invoices"].items() if d["status"] == "sent"]
+        if not sent:
+            return
+        rid = self.rng.choice(sent)
+        inv = self.boss.get(f"/invoices/{rid}")
+        today = self.today.isoformat()
+        url = f"/invoices/{rid}/credit-notes"
+        # Finance note: /api/finance (calc.py) nets every credit note against revenue on its date, so a partial credit
+        # (or write-off) of a still unpaid invoice shows negative revenue under the default cash (EÜR) basis. Reported
+        # as an open question; here a partial credit is followed by the payment of the rest in the same step, and
+        # write-offs are not exercised.
+        kind = self.rng.choice(["storno", "partial"])
+        if kind == "partial":
+            rate, grp = next(iter(inv["issued"]["rates"].items()))
+            half = (Decimal(grp["net"]) / 2).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+            if half <= 0:
+                return
+            body = {"credit_kind": "partial", "date": today, "reason": "Teilgutschrift", "amounts": {rate: str(half)}}
+            too_much = {**body, "amounts": {rate: money(Decimal(grp["net"]) * 2)}}
+            assert self.boss.http.post(url, json=too_much).status_code == 422, "credit above the remaining net"
+        else:
+            body = {"credit_kind": kind, "date": today, "reason": "Kulanz"}
+        assert self.boss.http.post(url, json={**body, "reason": ""}).status_code == 422, "reason is required"
+        r = self.boss.http.post(url, json=body)
+        assert r.status_code == 201, (kind, r.status_code, r.text)
+        after = self.boss.get(f"/invoices/{rid}")
+        assert isinstance(after["credited_amount"], str) and Decimal(after["credited_amount"]) > 0, after
+        if kind == "storno":
+            assert after["status"] == "cancelled" and after["open_amount"] == "0.00", after
+            assert self.boss.http.post(url, json=body).status_code in (409, 422), "nothing left to credit"
+            self.docs["invoices"][rid]["status"] = "cancelled"
+            self.docs["invoices"][rid]["credited"] = True
+        else:  # the invoice stays open with less to pay; the rest is paid right away (see the note on finance above)
+            assert after["status"] == "sent", after
+            r = self.boss.http.post(f"/invoices/{rid}/payments", json={"date": today, "amount": after["open_amount"]})
+            assert r.status_code == 201, r.text
+            done = self.boss.get(f"/invoices/{rid}")
+            assert done["status"] == "paid" and done["open_amount"] == "0.00", done
+            self.docs["invoices"][rid]["status"] = "paid"
+            self.docs["invoices"][rid]["credited_net"] = half
+        self.credit_notes += 1
+        self.say(f"invoice {rid} credit {kind}")
         self.check_finance()
 
     # ---------------------------------------------------------------- order confirmations (PO -> AB)
@@ -524,6 +641,7 @@ class ApiSim:
         acc = h.post(f"/offers/{rid}/accept")
         assert acc.status_code == 200 and acc.json()["contract"]["offer_id"] == rid, acc.text
         project_id = acc.json()["project"]["id"]
+        self.doc_projects.add(project_id)  # the offer and its invoice (kept in self.docs) use the project
         assert self.boss.get(f"/offers/{rid}")["project_id"] == project_id
         for coll in ("projects", "contracts"):  # the accept made a project and a contract the model must know
             self.fix_model_after_fuzz(coll)
@@ -628,7 +746,15 @@ class ApiSim:
         assert r.json()["number"] == want, (r.json()["number"], want)
         self.docs["invoices"][stale["id"]].update(status="final", number=want)
         # moving an older number after a newer one, or out of its number's year, is refused; the record is unchanged
-        older = next(i for i in numbered if self.docs["invoices"][i]["number"] != want)
+        movable = [  # an issued invoice is frozen (its date cannot move at all); only a not-yet-issued one is checked
+            i
+            for i in numbered
+            if self.docs["invoices"][i]["number"] != want and not self.boss.get(f"/invoices/{i}").get("issued")
+        ]
+        if not movable:
+            self.say(f"invoice date order: back-dated finalize refused, {want} issued (no movable older invoice)")
+            return
+        older = movable[0]
         before = self.boss.get(f"/invoices/{older}")
         r = self.put_status(older, None, date=(today + timedelta(days=1)).isoformat())
         assert r.status_code == 409, r.text
@@ -660,6 +786,9 @@ class ApiSim:
         assert self.boss.http.post(f"/{kind}/{nocust['id']}/finalize").status_code == 400, "no customer"
         for rid in (empty["id"], nocust["id"]):
             assert self.boss.http.delete(f"/{kind}/{rid}").status_code == 204
+        for tt in ("export_exempt", "reverse_charge_domestic"):  # reserved treatments are refused
+            body = {"customer_id": self.rng.choice(self.ids("customers")), "tax_treatment": tt, "lines": []}
+            assert self.boss.http.post("/invoices", json=body).status_code == 422, tt
         self.say("finalize without lines / customer rejected")
 
     def check_finance(self):
@@ -668,12 +797,12 @@ class ApiSim:
         groups = 0
         for rid, d in self.docs["invoices"].items():
             if d["status"] == "paid":
-                rev += sum(
-                    (money(Decimal(str(ln["qty"])) * Decimal(str(ln["price"]))) for ln in d["lines"]), Decimal(0)
-                )
+                rev += sum((dec(Decimal(str(ln["qty"])) * Decimal(str(ln["price"]))) for ln in d["lines"]), Decimal(0))
+                rev -= d.get("credited_net", Decimal(0))
                 groups += len(d["lines"])
-        tol = Decimal("0.01") * max(groups, 1)
-        assert abs(money(fin["revenue"]) - rev) <= tol, (fin["revenue"], rev)
+        assert fin["revenue"] == money(rev), (fin["revenue"], rev, groups)
+        cns = [x for x in self.boss.get("/invoices") if x.get("kind") == "credit_note"]
+        assert len(cns) == self.credit_notes, (len(cns), self.credit_notes)
         self.check_receivables()
         net = sum(
             (
@@ -682,22 +811,25 @@ class ApiSim:
             ),
             Decimal(0),
         )
-        assert abs(money(fin["expenses"]) - net) <= Decimal("0.01") * max(len(self.model["expenses"]), 1)
+        assert abs(Decimal(fin["expenses"]) - net) <= Decimal("0.01") * max(len(self.model["expenses"]), 1), (
+            fin["expenses"],
+            net,
+        )
 
     def check_receivables(self):
-        """Open receivables are the gross of the sent invoices only: "final" (not sent yet) and "draft" do not count."""
-        st = self.boss.get("/settings")
-        rate = Decimal(0) if st.get("kleinunternehmer") else Decimal(str(st.get("vat_rate", 19))) / 100
-        net = Decimal(0)
-        lines = 0
-        for d in self.docs["invoices"].values():
-            if d["status"] == "sent":
-                net += sum(
-                    (money(Decimal(str(ln["qty"])) * Decimal(str(ln["price"]))) for ln in d["lines"]), Decimal(0)
-                )
-                lines += len(d["lines"])
-        got = money(self.boss.get("/finance", year=self.today.year)["open_receivables"])
-        assert abs(got - net * (1 + rate)) <= Decimal("0.02") * max(lines, 1), (got, net, rate)
+        """Open receivables are the open amounts of the issued invoices only (the server's derived ``open_amount``,
+        net of payments and credit notes): "draft" and "final" (not sent yet) do not count and are not issued."""
+        want = Decimal(0)
+        for inv in self.boss.get("/invoices"):
+            if inv.get("kind") == "credit_note":
+                continue
+            if inv.get("status") in ("draft", "final"):
+                assert not inv.get("issued"), ("not issued before Mark as sent", inv["id"])
+                continue
+            if inv.get("issued"):
+                want += max(Decimal(inv["open_amount"]), Decimal(0))
+        got = Decimal(self.boss.get("/finance", year=self.today.year)["open_receivables"])
+        assert got == want, (got, want)
 
     # ---------------------------------------------------------------- invoice from tracked time
     def op_from_time(self):
@@ -705,14 +837,16 @@ class ApiSim:
         if self.free_minutes(self.today.isoformat()) < 700:
             self.say("skip from-time scenario: not enough free time today")
             return
-        cust = self.boss.post("/customers", {"name": f"Zeitkunde {self.n}", "rate": r.choice([None, 90])})
+        cust = self.boss.post("/customers", {"name": f"Zeitkunde {self.n}", "rate": money_in(r, r.choice([None, 90]))})
         self.n += 1
         proj = self.boss.post(
-            "/projects", {"name": f"ZP {self.n}", "customer_id": cust["id"], "rate": r.choice([None, 120])}
+            "/projects", {"name": f"ZP {self.n}", "customer_id": cust["id"], "rate": money_in(r, r.choice([None, 120]))}
         )
-        task = self.boss.post("/tasks", {"project_id": proj["id"], "name": "Spezial", "rate": r.choice([None, 175])})
+        task = self.boss.post(
+            "/tasks", {"project_id": proj["id"], "name": "Spezial", "rate": money_in(r, r.choice([None, 175]))}
+        )
         personal = self.boss.post("/projects", {"name": f"Intern {self.n}"})
-        expect: dict[str, tuple[int, float]] = {}
+        expect: dict[str, tuple[int, str]] = {}
         for _ in range(r.randint(2, 6)):
             use_task = r.random() < 0.4
             minutes = r.randint(5, 80)
@@ -727,8 +861,8 @@ class ApiSim:
                     "billable": True,
                 },
             )
-            rate = (task.get("rate") if use_task else None) or proj.get("rate") or cust.get("rate") or 80
-            key = proj["name"] + (" – " + task["name"] if use_task else "") + f"@{float(rate)}"
+            rate = money((task.get("rate") if use_task else None) or proj.get("rate") or cust.get("rate") or 80)
+            key = proj["name"] + (" – " + task["name"] if use_task else "") + f"@{rate}"
             m, _ = expect.get(key, (0, rate))
             expect[key] = (m + minutes, rate)
         self.boss.post(
@@ -746,10 +880,10 @@ class ApiSim:
             },
         )  # non-billable: never billed
         inv = self.boss.post("/invoices/from-time", {"customer_id": cust["id"]})
-        got = {ln["description"] + f"@{float(ln['price'])}": (ln["qty"], ln["price"]) for ln in inv["lines"]}
+        got = {ln["description"] + f"@{money(ln['price'])}": (ln["qty"], ln["price"]) for ln in inv["lines"]}
         assert set(got) == set(expect), (got, expect)
         for key, (minutes, rate) in expect.items():
-            assert abs(got[key][0] - round(minutes / 60, 2)) < 1e-9 and got[key][1] == rate, (key, got[key])
+            assert abs(got[key][0] - round(minutes / 60, 2)) < 1e-9 and money_eq(got[key][1], rate), (key, got[key])
         billed = [e for e in self.boss.get("/entries") if e.get("invoice_id") == inv["id"]]
         assert sum(e["minutes"] for e in billed) == sum(m for m, _ in expect.values())
         again = self.boss.http.post("/invoices/from-time", json={"customer_id": cust["id"]})
@@ -964,6 +1098,8 @@ class ApiSim:
                             bad = True
                 for k in self.NUM_FIELDS:
                     v = rec.get(k)
+                    if k in MONEY_KEYS and isinstance(v, str):
+                        v = _as_float(v)  # money comes back as a decimal string
                     if isinstance(v, (int, float)) and abs(v) > 1e7:
                         bad = True
                 lines = rec.get("lines")
@@ -973,6 +1109,8 @@ class ApiSim:
                             continue
                         for k in ("qty", "price"):
                             v = ln.get(k)
+                            if k == "price" and isinstance(v, str):
+                                v = _as_float(v)
                             if isinstance(v, (int, float)) and abs(v) > 1e7:
                                 bad = True
                 if bad:
@@ -1041,6 +1179,7 @@ class ApiSim:
         ("doc_create", 5),
         ("doc_finalize", 5),
         ("doc_pay", 4),
+        ("doc_credit", 2),
         ("doc_mark_sent", 3),
         ("doc_transitions", 2),
         ("doc_reopen", 2),

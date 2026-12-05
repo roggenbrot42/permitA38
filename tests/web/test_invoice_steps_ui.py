@@ -82,60 +82,41 @@ def test_invoice_steps_every_row(browser, srv):
     assert pg.locator('[data-change="docStatus"]').count() == 0
     assert pg.locator("button[data-a=docMarkSent]").inner_text() == "Mark as sent"
 
-    # sent: Back (boss), Next = Mark as paid, Cancel
-    pg.click('button[data-a="docMarkSent"]')
-    _pill(pg, "sent")
-    assert _acts(pg) == ["docReopen", "docMarkPaid", "docCancel"]
-    assert pg.locator('button[data-a="docReopen"]').inner_text() == "← Back to not sent…"
-    assert pg.locator('[data-change="docStatus"]').count() == 0
-
-    # Back from sent: reopen with a reason
-    pg.click('button[data-a="docReopen"]')
-    _pill(pg, "not sent")
-    assert _get(srv, "invoices", iid)["status"] == "final"
-    pg.click('button[data-a="docMarkSent"]')
-    _pill(pg, "sent")
-
-    # Mark as paid: the form asks for the date, required
+    # final can be cancelled (never issued: no snapshot); Back = reopen only
     number = _get(srv, "invoices", iid)["number"]
-    pg.click('button[data-a="docMarkPaid"]')
-    pg.wait_for_selector("#f_paid_date")
-    assert pg.input_value("#f_paid_date") == date.today().isoformat()
-    pg.fill("#f_paid_date", "")
-    pg.click("#m-save")
-    pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('required')")
-    assert _get(srv, "invoices", iid)["status"] == "sent"
-    pg.fill("#f_paid_date", "2026-03-04")
-    pg.click("#m-save")
-    _pill(pg, "paid")
-    inv = _get(srv, "invoices", iid)
-    assert inv["status"] == "paid" and inv["paid_date"] == "2026-03-04"
-
-    # paid: Back = Mark unpaid only; no Cancel, no Next
-    assert _acts(pg) == ["docMarkUnpaid"]
-    assert pg.locator('button[data-a="docMarkUnpaid"]').inner_text() == "← Mark unpaid"
-    msgs.clear()
-    pg.click('button[data-a="docMarkUnpaid"]')
-    _pill(pg, "sent")
-    assert len(msgs) == 1 and "unpaid" in msgs[0]
-    inv = _get(srv, "invoices", iid)
-    assert inv["status"] == "sent" and not inv.get("paid_date")
-    assert pg.input_value("#d_paid") == ""
-
-    # Cancel: confirm text, then cancelled; Back = reopen only
     msgs.clear()
     pg.click('button[data-a="docCancel"]')
     _pill(pg, "cancelled")
     assert msgs == [f"Cancel invoice {number}? It keeps its number; the PDF is stamped STORNIERT."]
-    assert _get(srv, "invoices", iid)["status"] == "cancelled"
+    inv = _get(srv, "invoices", iid)
+    assert inv["status"] == "cancelled" and not inv.get("issued")
     assert _acts(pg) == ["docReopen"]
+    assert pg.locator('button[data-a="docReopen"]').inner_text() == "← Back to not sent…"
     pg.click('button[data-a="docReopen"]')
     _pill(pg, "not sent")
     assert _get(srv, "invoices", iid)["status"] == "final"
 
-    # final can be cancelled too
-    pg.click('button[data-a="docCancel"]')
-    _pill(pg, "cancelled")
+    # Mark as sent issues the invoice: it is frozen, so no Back and no Cancel (credit note instead); Next = Mark as paid
+    pg.click('button[data-a="docMarkSent"]')
+    _pill(pg, "sent")
+    inv = _get(srv, "invoices", iid)
+    assert inv["status"] == "sent" and inv["issued"]
+    assert _acts(pg) == ["docMarkPaid"]
+    assert pg.locator('[data-change="docStatus"]').count() == 0
+
+    # payments panel: the full open amount dated today marks the invoice paid
+    pg.click('button[data-a="payRecord"]')
+    pg.wait_for_selector("#f_amount")
+    assert pg.input_value("#f_date") == date.today().isoformat()
+    pg.click("#m-save")
+    pg.wait_for_selector("#f_amount", state="detached")
+    _pill(pg, "paid")
+    inv = _get(srv, "invoices", iid)
+    assert inv["status"] == "paid" and inv["paid_date"] == date.today().isoformat()
+    assert inv["open_amount"] == "0.00"
+
+    # paid and issued: no step button is left (corrections go through credit notes and payments)
+    assert _acts(pg) == []
     assert errors == []
     ctx.close()
 
@@ -197,4 +178,18 @@ def test_offer_keeps_its_status_select(browser, srv):
     pg.wait_for_selector('[data-change="docStatus"]')
     assert _acts(pg) == []
     assert errors == []
+    ctx.close()
+
+
+def test_mark_as_paid_button_records_payment_dated_today(browser, srv):
+    iid = _draft(srv, "invoices")
+    assert httpx.post(srv.base + f"/api/invoices/{iid}/finalize", headers=_hdr(srv), json={}).status_code == 200
+    ctx, pg, errors = _page(browser, srv)
+    pg.goto(srv.base + f"/#/doc/invoices/{iid}")
+    pg.click('button[data-a="docMarkSent"]')
+    _pill(pg, "sent")
+    pg.click('button[data-a="docMarkPaid"]')
+    _pill(pg, "paid")
+    inv = _get(srv, "invoices", iid)
+    assert inv["paid_date"] == date.today().isoformat() and inv["open_amount"] == "0.00"
     ctx.close()
