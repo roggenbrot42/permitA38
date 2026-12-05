@@ -104,4 +104,30 @@ def test_procurement_customer_dominance_skips_final_invoices(boss_client, app):
     save(a, "sent", 100000, "RE-T-4")  # the same invoice once sent does count
     hints = c.get("/api/finance/commitments").json()["hints"]
     assert [h["code"] for h in hints] == ["business.customer_dominance"]
-    assert hints[0]["details"]["revenue_customer"] == 140000.0 and hints[0]["details"]["revenue_total"] == 160000.0
+    assert (
+        hints[0]["details"]["revenue_customer"] == "140000.00" and hints[0]["details"]["revenue_total"] == "160000.00"
+    )
+
+
+def test_open_receivables_of_documents_skips_final_invoices(app):
+    from permita38.core.doc_totals import open_receivables_of_documents
+
+    store = app.state.services.store
+    cust = store.save("customers", {"name": "Demo Customer"})
+
+    def save(status, number):
+        store.save(
+            "invoices",
+            {
+                "number": number,
+                "status": status,
+                "date": "2026-03-01",
+                "customer_id": cust["id"],
+                "lines": [{"qty": 1, "price": 100, "vat": 19}],
+            },
+        )
+
+    save("final", "RE-T-1")
+    assert open_receivables_of_documents(store) == 0  # not issued yet: no receivable
+    save("sent", "RE-T-2")  # legacy sent counts as issued
+    assert str(open_receivables_of_documents(store)) in ("119", "119.00")

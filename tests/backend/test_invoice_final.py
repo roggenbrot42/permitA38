@@ -1,5 +1,7 @@
 """Invoice status "final" (finalized, not sent yet): finalize, PUT transitions and reopen (spec alpha9-fixes B1)."""
 
+from datetime import date
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -31,6 +33,8 @@ def make(boss_client):
 def _put_status(c, rid, status):
     inv = c.get(f"/api/invoices/{rid}").json()
     inv["status"] = status
+    if status == "paid":
+        inv["paid_date"] = date.today().isoformat()
     return c.put(f"/api/invoices/{rid}", json=inv)
 
 
@@ -70,21 +74,47 @@ def test_final_to_issued_statuses_is_allowed(boss_client, make, target):
     assert _set(boss_client, rid, target)["status"] == target
 
 
-@pytest.mark.parametrize("start", ["sent", "paid", "cancelled"])
-@pytest.mark.parametrize("target", ["sent", "paid", "cancelled"])
-def test_issued_statuses_move_between_each_other(boss_client, make, start, target):
+ISSUED_MSG = "The invoice is issued and cannot be changed; issue a credit note"
+CANCEL_MSG = "The invoice is issued; issue a cancellation (credit note) instead"
+
+
+@pytest.mark.parametrize(
+    ("start", "target", "detail"),
+    [
+        ("sent", "paid", None),
+        ("paid", "paid", None),
+        ("cancelled", "cancelled", None),
+        ("cancelled", "sent", None),  # never issued: still free
+        ("cancelled", "paid", None),
+        ("paid", "sent", "The invoice is paid; reverse the payment instead"),
+        ("sent", "cancelled", CANCEL_MSG),  # issued: only a credit note cancels (alpha9-merge.md 1)
+        ("paid", "cancelled", CANCEL_MSG),
+    ],
+)
+def test_issued_statuses_move_between_each_other(boss_client, make, start, target, detail):
     rid = make()
     _set(boss_client, rid, start)
-    assert _set(boss_client, rid, target)["status"] == target
+    r = _put_status(boss_client, rid, target)
+    if detail is None:
+        assert r.status_code == 200 and r.json()["status"] == target, r.text
+    else:
+        assert r.status_code == 409 and r.json()["detail"] == detail
 
 
-@pytest.mark.parametrize("start", ["sent", "paid", "cancelled"])
-def test_put_to_final_from_issued_is_refused(boss_client, make, start):
+@pytest.mark.parametrize(
+    ("start", "detail"),
+    [
+        ("sent", ISSUED_MSG),
+        ("paid", ISSUED_MSG),
+        ("cancelled", 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).'),
+    ],
+)
+def test_put_to_final_from_issued_is_refused(boss_client, make, start, detail):
     rid = make()
     _set(boss_client, rid, start)
     r = _put_status(boss_client, rid, "final")
     assert r.status_code == 409
-    assert r.json()["detail"] == 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).'
+    assert r.json()["detail"] == detail
 
 
 @pytest.mark.parametrize("start", ["final", "sent", "paid", "cancelled"])
@@ -93,7 +123,8 @@ def test_put_to_draft_of_numbered_invoice_is_refused(boss_client, make, start):
     if start != "final":
         _set(boss_client, rid, start)
     r = _put_status(boss_client, rid, "draft")
-    assert r.status_code == 409 and r.json()["detail"] == "A numbered invoice cannot go back to draft."
+    expected = ISSUED_MSG if start in ("sent", "paid") else "A numbered invoice cannot go back to draft."
+    assert r.status_code == 409 and r.json()["detail"] == expected
 
 
 def test_put_without_status_keeps_old_status(boss_client, make):
@@ -106,8 +137,12 @@ def test_put_without_status_keeps_old_status(boss_client, make):
 
 def test_unnumbered_invoice_is_forced_to_draft(boss_client, make):
     rid = make(finalize=False)
-    assert _set(boss_client, rid, "paid")["status"] == "draft"
-    assert _set(boss_client, rid, "final")["status"] == "draft"
+    # alpha9-merge.md 1: a draft takes no other status through PUT; it is finalized instead
+    for target in ("paid", "final"):
+        r = _put_status(boss_client, rid, target)
+        assert r.status_code == 409
+        assert r.json()["detail"] == "A draft cannot get another status; finalize the draft instead"
+    assert boss_client.get(f"/api/invoices/{rid}").json()["status"] == "draft"
 
 
 def test_final_invoice_cannot_be_deleted(boss_client, make):
@@ -131,7 +166,11 @@ def test_reopen_from_sent_or_cancelled(boss_client, make, start):
     assert len(rows) == 1
     row = rows[0]
     assert row["doc_type"] == "invoices" and row["action"] == "reopen"
-    assert row["before"] == {"number": before["number"], "status": start}
+    assert row["before"] == {
+        "number": before["number"],
+        "status": start,
+        **({"issued": True} if start == "sent" else {}),
+    }
     assert row["after"] == {"status": "final"}
     assert row["warnings"] == [] and row["reason"] == "Never left my hands"
     assert boss_client.get(f"/api/invoices/{rid}").json()["status"] == "final"
@@ -145,7 +184,9 @@ def test_reopen_refusals(boss_client, make):
     assert r.status_code == 409 and r.json()["detail"] == "The invoice is not sent yet."
     _set(boss_client, rid, "paid")
     r = boss_client.post(path, json=body)
-    assert r.status_code == 409 and r.json()["detail"] == "Reverse the payment first: set the status to sent."
+    assert (
+        r.status_code == 409 and r.json()["detail"] == "The invoice has payments or credit notes; reverse them first."
+    )
     draft = make(finalize=False)
     assert boss_client.post(REOPEN_PATH.format(draft), json=body).status_code == 409
     assert boss_client.post(REOPEN_PATH.format("abc123def456"), json=body).status_code == 404
@@ -209,7 +250,11 @@ def test_reopen_refused_for_read_only_token(app, boss_client, make):
 def test_invoice_cannot_be_accepted_or_rejected(boss_client, make, target, numbered):
     rid = make(finalize=numbered)
     r = _put_status(boss_client, rid, target)
-    assert r.status_code == 422 and r.json()["detail"] == "Invoices cannot be accepted or rejected."
+    if numbered:
+        assert r.status_code == 422 and r.json()["detail"] == "Invoices cannot be accepted or rejected."
+    else:  # a draft takes no other status at all (alpha9-merge.md 1)
+        assert r.status_code == 409
+        assert r.json()["detail"] == "A draft cannot get another status; finalize the draft instead"
 
 
 def test_offer_never_takes_status_final(boss_client):
@@ -263,8 +308,13 @@ def test_legacy_unnumbered_non_draft_keeps_its_status(app, boss_client, make, ol
     doc = store.get("invoices", rid)
     doc["status"] = old
     store.save("invoices", doc)
-    assert _set(boss_client, rid, old)["status"] == old
-    assert _set(boss_client, rid, "draft")["status"] == old  # not forced to draft
+    if old == "cancelled":
+        assert _set(boss_client, rid, old)["status"] == old
+        assert _set(boss_client, rid, "draft")["status"] == old  # not forced to draft
+    else:  # a legacy sent/paid invoice counts as issued and is frozen (alpha9-merge.md 1)
+        assert _set(boss_client, rid, old)["status"] == old  # unchanged status: no-op
+        r = _put_status(boss_client, rid, "draft")
+        assert r.status_code == 409 and r.json()["detail"] == ISSUED_MSG
 
 
 def test_date_change_outside_the_period_of_the_number_is_refused(boss_client, make):

@@ -83,7 +83,7 @@ def open_receivables_of_documents(store) -> Decimal:
     notes = invoice_state.group_by(invoice_state.credit_notes_of(invoices), "corrects_id")
     total = ZERO
     for inv in invoices:
-        if inv.get("status") == "draft" or inv.get("kind") == "credit_note":
+        if not invoice_state.is_issued(inv) or inv.get("kind") == "credit_note":
             continue
         t = doc_totals(dict(inv), s)
         st = invoice_state.derive(
