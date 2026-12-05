@@ -24,7 +24,7 @@ pydantic-core==2.50.4
     # via pydantic
 pypdfium2==5.15.0
     # via permita38 (pyproject.toml)
-python-multipart==0.0.33
+python-multipart==0.0.34
     # via permita38 (pyproject.toml)
 pyyaml==6.0.3
     # via permita38 (pyproject.toml)
