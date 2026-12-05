@@ -14,7 +14,7 @@ import pytest
 from permita38.core.errors import ServiceError
 from permita38.core.service.credit_notes import CreditNoteService
 
-from .test_invoice_freeze import cust, issue, store  # noqa: F401  (fixtures and helpers)
+from .test_invoice_freeze import cust, store  # noqa: F401  (fixtures and helpers)
 from .test_issue_posting import (  # noqa: F401  (fixtures and helpers)
     CASES,
     ORACLE,
@@ -31,7 +31,7 @@ from .test_issue_posting import (  # noqa: F401  (fixtures and helpers)
     repo,
     sales,
 )
-from .test_payments import BOSS, TODAY, apply_payment, pay  # noqa: F401  (fixtures and helpers)
+from .test_payments import BOSS, TODAY, api_send, apply_payment, issue, pay, send  # noqa: F401  (fixtures and helpers)
 from .test_rbac import clients  # noqa: F401  (fixture)
 
 
@@ -56,7 +56,7 @@ def run_events(repo, sales, pay, cn, case_id: str):
     init(repo, income=b["income_basis"], vat=b["vat_basis"])
     evs = events(case)
     inv = invoice_from_event(repo, evs[0])
-    sales.finalize("invoices", inv["id"])
+    send(sales, inv["id"])
     notes = []
     for ev in evs[1:]:
         if ev["type"] == "payment":
@@ -110,7 +110,7 @@ def test_credit_entry_source_fields(repo, sales, pay, cn):
 # ---------------------------------------------------------------- the stored credit note
 def two_group_invoice(repo, sales, day="2026-03-02"):
     inv = draft(repo, day, [line("1000.00", "19"), line("500.00", "7")])
-    return sales.finalize("invoices", inv["id"])
+    return send(sales, inv["id"])
 
 
 def test_storno_copies_the_lines_and_credits_everything(repo, sales, cn):
@@ -146,7 +146,7 @@ def test_credit_note_inherits_treatment_customer_and_project(repo, sales, cn):
     init(repo)
     project = repo.save("projects", dict(name="Demo project", kind="internal", status="active"))
     inv = draft(repo, "2026-03-02", [line("100.00", None)], tax_treatment="eu_b2b_service", project_id=project["id"])
-    sales.finalize("invoices", inv["id"])
+    send(sales, inv["id"])
     note = cn.create(inv["id"], credit_kind="storno", date="2026-03-10", reason="Demo", user=BOSS)
     stored = repo.get("invoices", note["id"])
     assert stored["tax_treatment"] == "eu_b2b_service" and stored["project_id"] == project["id"]
@@ -157,7 +157,7 @@ def test_credit_note_inherits_treatment_customer_and_project(repo, sales, cn):
 def test_p4_storno_after_a_partial_credits_only_the_rest(repo, sales, cn):
     case = next(c for c in ORACLE["payment_cases"] if c["id"] == "P4")
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("2000.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("2000.00")])["id"])
     part = case["partial_credit"]["19"]
     first = cn.create(
         inv["id"], credit_kind="partial", date="2026-03-05", reason="Discount", amounts={"19": money(part["net"])}
@@ -202,7 +202,7 @@ def test_partial_per_rate_group_and_the_vat_residue(repo, sales, cn):
 def test_p5_over_credit_is_422_per_rate_group(repo, sales, cn):
     case = next(c for c in ORACLE["payment_cases"] if c["id"] == "P5")
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("2000.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("2000.00")])["id"])
     with pytest.raises(ServiceError) as exc:
         cn.create(inv["id"], credit_kind="partial", date="2026-03-05", reason="x", amounts={"19": "2100.00"})
     assert exc.value.status == case["expect_status_code"] and "2000.00" in exc.value.message
@@ -222,7 +222,7 @@ def test_p5_over_credit_is_422_per_rate_group(repo, sales, cn):
 
 def test_a_locked_month_date_is_409_and_gives_the_number_back(repo, sales, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-01-05", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-01-05", [line("100.00")])["id"])
     lock_through(repo, 3)
     with pytest.raises(ServiceError) as exc:
         cn.create(inv["id"], credit_kind="storno", date="2026-03-31", reason="x", user=BOSS)
@@ -233,7 +233,7 @@ def test_a_locked_month_date_is_409_and_gives_the_number_back(repo, sales, cn):
 
 def test_nothing_posts_before_the_initialisation_but_the_credit_note_counts(repo, sales, cn):
     repo.save("fiscal_years", fiscal_year(2026))  # no accounting.start
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     note = cn.create(inv["id"], credit_kind="partial", date="2026-03-05", reason="x", amounts={"19": "40.00"})
     assert entries(repo) == [] and note["number"] == "RK-2026-0001"
     view = sales.invoice_view(repo.get("invoices", inv["id"]))
@@ -255,7 +255,7 @@ def test_the_numbers_follow_the_settings_with_defaults(repo, sales, cn, pay):
 
 def test_a_legacy_paid_invoice_is_materialised_before_the_credit_note(repo, sales, cn):
     init(repo, income="accrual", vat="soll")
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
     repo.save("invoices", {**repo.get("invoices", inv["id"]), "status": "paid", "paid_date": "2026-02-03"})
     cn.create(inv["id"], credit_kind="storno", date="2026-03-02", reason="x", user=BOSS)
     (row,) = repo.find("payments", document_id=inv["id"])
@@ -272,7 +272,7 @@ def test_only_issued_invoices_and_not_credit_notes_and_not_discount(repo, sales,
     with pytest.raises(ServiceError) as exc:
         cn.create(d["id"], credit_kind="storno", date="2026-03-05", reason="x")
     assert exc.value.status == 409
-    inv = sales.finalize("invoices", d["id"])
+    inv = send(sales, d["id"])
     note = cn.create(inv["id"], credit_kind="storno", date="2026-03-05", reason="x")
     with pytest.raises(ServiceError) as exc:
         cn.create(note["id"], credit_kind="storno", date="2026-03-06", reason="x")
@@ -287,7 +287,7 @@ def test_only_issued_invoices_and_not_credit_notes_and_not_discount(repo, sales,
 
 def test_the_date_is_not_before_the_invoice_and_not_in_the_future(repo, sales, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     for day in ("2026-03-01", "2027-01-01"):  # TODAY is 2026-12-31
         with pytest.raises(ServiceError) as exc:
             cn.create(inv["id"], credit_kind="storno", date=day, reason="x", user=BOSS)
@@ -300,7 +300,7 @@ def test_the_date_is_not_before_the_invoice_and_not_in_the_future(repo, sales, c
 
 def test_malformed_input_from_a_direct_caller_is_422(repo, sales, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     cases: list[dict[str, Any]] = [
         {"date": "nope"},
         {"date": None},
@@ -319,7 +319,7 @@ def test_malformed_input_from_a_direct_caller_is_422(repo, sales, cn):
 
 def test_a_failed_posting_leaves_no_credit_note_and_the_number_is_gapless(repo, sales, cn, monkeypatch):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     with monkeypatch.context() as m:
 
         def boom(*a, **k):
@@ -337,7 +337,7 @@ def test_the_last_cent_of_a_group_takes_the_remaining_vat(repo, sales, cn):
     # Net 10.00 @ 19 % -> VAT 1.90. Partials: 3.33 -> 0.6327 = 0.63; again 0.63 (remaining VAT 1.27);
     # 3.34 is the whole remaining net -> exactly the remaining VAT 1.90 - 0.63 - 0.63 = 0.64 (not 0.6346 = 0.63).
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("10.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("10.00")])["id"])
     vats = [
         cn.create(inv["id"], credit_kind="partial", date="2026-03-05", reason="x", amounts={"19": net})["issued"][
             "rates"
@@ -375,7 +375,7 @@ def test_api_creditable_is_exactly_what_the_service_accepts(boss_client, cust, n
         ],
     }
     inv = boss_client.post("/api/invoices", json=body).json()
-    assert boss_client.post(f"/api/invoices/{inv['id']}/finalize").status_code == 200
+    api_send(boss_client, inv["id"])
     for step in CREDIT_SEQUENCES[name]:
         if step[0] == "pay":
             r = boss_client.post(f"/api/invoices/{inv['id']}/payments", json={"date": "2026-02-03", "amount": step[1]})

@@ -17,13 +17,13 @@ from permita38.core.service.procurement import ProcurementService
 from .test_credit_notes import cn  # noqa: F401  (fixture)
 from .test_invoice_freeze import store  # noqa: F401  (fixture)
 from .test_issue_posting import customer, draft, init, line, repo, sales  # noqa: F401  (fixtures and helpers)
-from .test_payments import BOSS, pay  # noqa: F401  (fixture)
+from .test_payments import BOSS, api_send, pay, send  # noqa: F401  (fixture)
 from .test_rbac import clients  # noqa: F401  (fixture)
 
 
 def issue(repo, sales, day, net, vat="19", **extra):
     inv = draft(repo, day, [line(net, vat)], **extra)
-    return sales.finalize("invoices", inv["id"])
+    return send(sales, inv["id"])
 
 
 def set_settings(repo, **values):

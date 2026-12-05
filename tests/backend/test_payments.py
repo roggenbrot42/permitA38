@@ -13,7 +13,7 @@ import pytest
 
 from permita38.core.errors import ServiceError
 
-from .test_invoice_freeze import cust, issue, make_invoice, put, store  # noqa: F401  (fixtures and helpers)
+from .test_invoice_freeze import cust, make_invoice, put, store  # noqa: F401  (fixtures and helpers)
 from .test_issue_posting import (  # noqa: F401  (fixtures and helpers)
     CASES,
     ORACLE,
@@ -35,6 +35,30 @@ from .test_rbac import clients  # noqa: F401  (fixture)
 
 TODAY = date(2026, 12, 31)
 BOSS = {"id": "u1x000", "role": "boss"}
+
+
+def send(sales, inv_id):
+    """Finalize an invoice and Mark it as sent (the issue event, alpha.9 merge spec 1)."""
+    inv = sales.finalize("invoices", inv_id)
+    return sales.update_invoice(BOSS, inv["id"], {**inv, "status": "sent"})
+
+
+def issue(c, cust, day="2026-02-01", **extra):
+    """An issued (sent) invoice through the API: create, finalize, Mark as sent."""
+    inv = make_invoice(c, cust, day, **extra)
+    api_send(c, inv["id"])
+    return c.get(f"/api/invoices/{inv['id']}").json()
+
+
+def api_send(client, iid):
+    """Finalize through the API and Mark as sent (PUT of the status)."""
+    r = client.post(f"/api/invoices/{iid}/finalize")
+    assert r.status_code == 200, r.text
+    inv = client.get(f"/api/invoices/{iid}").json()
+    body = {k: v for k, v in inv.items() if k not in ("id", "created", "updated")}
+    r = client.put(f"/api/invoices/{iid}", json={**body, "status": "sent"})
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 @pytest.fixture
@@ -64,7 +88,7 @@ def run_case(repo, sales, pay, case_id: str):
     init(repo, income=b["income_basis"], vat=b["vat_basis"])
     evs = events(case)
     inv = invoice_from_event(repo, evs[0])
-    sales.finalize("invoices", inv["id"])
+    send(sales, inv["id"])
     return case, evs, inv
 
 
@@ -115,7 +139,7 @@ def test_a16_late_ist_payment_after_lock_drifts(repo, sales, pay):
 
 def test_soll_payment_in_a_locked_month_books_into_the_open_month_without_drift(repo, sales, pay):
     init(repo, income="accrual", vat="soll")
-    inv = sales.finalize("invoices", draft(repo, "2026-01-05", [line("1000.00")])["id"])
+    inv = send(sales, draft(repo, "2026-01-05", [line("1000.00")])["id"])
     lock_through(repo, 1)
     result = pay.record(inv["id"], date="2026-01-30", amount=Decimal("1190.00"), user=BOSS)
     assert result["warnings"] == []
@@ -162,7 +186,7 @@ def negated(rows):
 
 def test_reversal_posts_the_opposite_delta(repo, sales, pay):
     init(repo, income="accrual", vat="ist")
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("1000.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("1000.00")])["id"])
     first = pay.record(inv["id"], date="2026-03-05", amount=Decimal("1190.00"), user=BOSS)
     out = pay.reverse(first["payment"]["id"], date="2026-03-05", note="entered twice", user=BOSS)
     assert out["payment"]["kind"] == "reversal" and out["payment"]["amount"] == "-1190.00"
@@ -176,7 +200,7 @@ def test_reversal_posts_the_opposite_delta(repo, sales, pay):
 
 def test_a_reversal_cannot_be_reversed_and_a_payment_only_once(repo, sales, pay):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     p = pay.record(inv["id"], date="2026-03-05", amount=Decimal("50.00"), user=BOSS)["payment"]
     rev = pay.reverse(p["id"], user=BOSS)["payment"]
     assert rev["date"] == "2026-03-05"  # defaults to the payment date
@@ -191,7 +215,7 @@ def test_a_reversal_cannot_be_reversed_and_a_payment_only_once(repo, sales, pay)
 
 def test_reversal_cannot_leave_negative_cash(repo, sales, pay):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     p = pay.record(inv["id"], date="2026-03-05", amount=Decimal("100.00"), user=BOSS)["payment"]
     pay.record(inv["id"], date="2026-03-06", amount=Decimal("40.00"), kind="refund", user=BOSS)
     with pytest.raises(ServiceError) as exc:
@@ -201,7 +225,7 @@ def test_reversal_cannot_leave_negative_cash(repo, sales, pay):
 
 def test_refund_is_stored_negative_and_may_not_exceed_the_cash_kept(repo, sales, pay):
     init(repo, income="accrual", vat="ist")
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     with pytest.raises(ServiceError) as exc:  # nothing paid yet
         pay.record(inv["id"], date="2026-03-05", amount=Decimal("0.01"), kind="refund", user=BOSS)
     assert exc.value.status == 422
@@ -218,7 +242,7 @@ def test_refund_is_stored_negative_and_may_not_exceed_the_cash_kept(repo, sales,
 
 def test_overpayment_is_allowed_with_a_warning_and_a_negative_open_amount(repo, sales, pay):
     init(repo, income="accrual", vat="ist")
-    inv = sales.finalize("invoices", draft(repo, "2026-06-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-06-01", [line("100.00")])["id"])
     r = pay.record(inv["id"], date="2026-06-05", amount=Decimal("120.00"), user=BOSS)
     assert [w["code"] for w in r["warnings"]] == ["overpayment"]
     view = sales.invoice_view(repo.get("invoices", inv["id"]))
@@ -228,7 +252,7 @@ def test_overpayment_is_allowed_with_a_warning_and_a_negative_open_amount(repo, 
 
 def test_nothing_posts_before_the_initialisation_or_for_an_invoice_before_the_start(repo, sales, pay):
     repo.save("fiscal_years", fiscal_year(2026))
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     pay.record(inv["id"], date="2026-03-05", amount=Decimal("119.00"), user=BOSS)
     assert entries(repo) == [] and len(repo.find("payments", document_id=inv["id"])) == 1
     view = sales.invoice_view(repo.get("invoices", inv["id"]))
@@ -241,7 +265,7 @@ def test_nothing_posts_before_the_initialisation_or_for_an_invoice_before_the_st
 
 def test_a_legacy_paid_invoice_is_materialised_and_posted_before_the_refund(repo, sales, pay):
     init(repo, income="accrual", vat="ist")
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
     repo.save("invoices", {**repo.get("invoices", inv["id"]), "status": "paid", "paid_date": "2026-02-03"})
     pay.record(inv["id"], date="2026-02-10", amount=Decimal("10.00"), kind="refund", user=BOSS)
     rows = repo.find("payments", document_id=inv["id"])
@@ -254,7 +278,7 @@ def test_a_legacy_paid_invoice_is_materialised_and_posted_before_the_refund(repo
 
 def test_put_paid_now_posts(repo, sales, pay):
     init(repo, income="accrual", vat="ist")
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
     out = sales.update_invoice(BOSS, inv["id"], {"status": "paid", "paid_date": "2026-02-03"})
     assert out["status"] == "paid" and out["paid_date"] == "2026-02-03"
     keys = [e.event_key for e in entries(repo)]
@@ -362,7 +386,7 @@ def test_p2_two_payments_then_reversing_the_second(boss_client, cust):
         ],
     }
     inv = boss_client.post("/api/invoices", json=body).json()
-    boss_client.post(f"/api/invoices/{inv['id']}/finalize")
+    api_send(boss_client, inv["id"])
     posted = []
     for p in case["payments"]:
         r = boss_client.post(pay_url(inv), json={"date": p["date"], "amount": f"{p['amount'] / 100:.2f}"})
@@ -391,7 +415,7 @@ def test_p6_issued_invoice_puts(boss_client, cust):
 
 def test_finalize_response_always_carries_paid_date(boss_client, cust):
     inv = make_invoice(boss_client, cust)
-    out = boss_client.post(f"/api/invoices/{inv['id']}/finalize").json()
+    out = api_send(boss_client, inv["id"])
     assert "paid_date" in out and out["paid_date"] is None
     assert out["open_amount"] == "1190.00" and out["payments"] == []
 
@@ -415,7 +439,7 @@ def _forced_failure(monkeypatch):
 
 def test_a_failed_posting_leaves_no_payments_row(repo, sales, pay, monkeypatch):
     init(repo, income="accrual", vat="ist")
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
     ok = pay.record(inv["id"], date="2026-02-03", amount=Decimal("50.00"), user=BOSS)
     before = repo.find("payments", document_id=inv["id"])
     _forced_failure(monkeypatch)
@@ -428,7 +452,7 @@ def test_a_failed_posting_leaves_no_payments_row(repo, sales, pay, monkeypatch):
 
 def test_a_legacy_reversal_with_a_failed_posting_leaves_no_row(repo, sales, pay, monkeypatch):
     init(repo, income="accrual", vat="ist")
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
     repo.save("invoices", {**repo.get("invoices", inv["id"]), "status": "paid", "paid_date": "2026-02-03"})
     _forced_failure(monkeypatch)
     with pytest.raises(ServiceError):
@@ -437,7 +461,7 @@ def test_a_legacy_reversal_with_a_failed_posting_leaves_no_row(repo, sales, pay,
 
 
 def test_more_than_two_decimals_is_refused_not_truncated(repo, sales, pay):
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
     with pytest.raises(ServiceError) as err:
         pay.record(inv["id"], date="2026-02-03", amount=Decimal("1.005"), user=BOSS)
     assert err.value.status == 422

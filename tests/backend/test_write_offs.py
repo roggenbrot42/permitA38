@@ -13,7 +13,7 @@ import pytest
 from permita38.core.errors import ServiceError
 
 from .test_credit_notes import cn, money, run_events  # noqa: F401  (fixtures and helpers)
-from .test_invoice_freeze import cust, issue, store  # noqa: F401  (fixtures and helpers)
+from .test_invoice_freeze import cust, store  # noqa: F401  (fixtures and helpers)
 from .test_issue_posting import (  # noqa: F401  (fixtures and helpers)
     ORACLE,
     draft,
@@ -26,7 +26,7 @@ from .test_issue_posting import (  # noqa: F401  (fixtures and helpers)
     repo,
     sales,
 )
-from .test_payments import BOSS, pay  # noqa: F401  (fixtures and helpers)
+from .test_payments import BOSS, api_send, issue, pay, send  # noqa: F401  (fixtures and helpers)
 from .test_rbac import clients  # noqa: F401  (fixture)
 
 
@@ -77,7 +77,7 @@ def test_a13_payment_after_a_write_off_posts_the_reversal_record_then_the_paymen
 
 def test_a_payment_that_adds_nothing_above_the_current_gross_does_not_reverse(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     pay.record(inv["id"], date="2026-03-05", amount=Decimal("59.50"), user=BOSS)
     cn.create(inv["id"], credit_kind="write_off", date="2026-03-06", reason="Lost", user=BOSS)  # C = P = 59.50
     assert credits_of(repo, inv, "write_off_reversal") == []
@@ -88,7 +88,7 @@ def test_a_payment_that_adds_nothing_above_the_current_gross_does_not_reverse(re
 
 def test_no_reversal_without_write_off_or_for_a_refund(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     pay.record(inv["id"], date="2026-03-05", amount=Decimal("119.00"), user=BOSS)
     pay.record(inv["id"], date="2026-03-06", amount=Decimal("5.00"), kind="refund", user=BOSS)
     assert repo.find("invoices", corrects_id=inv["id"]) == []
@@ -104,12 +104,12 @@ def test_write_off_reversal_is_bounded_by_the_write_off(repo, sales, pay, cn):
 # ---------------------------------------------------------------- write-off rules
 def test_write_off_only_when_open(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     pay.record(inv["id"], date="2026-03-05", amount=Decimal("119.00"), user=BOSS)
     with pytest.raises(ServiceError) as exc:
         cn.create(inv["id"], credit_kind="write_off", date="2026-03-06", reason="Uncollectable", user=BOSS)
     assert exc.value.status == 422
-    inv2 = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv2 = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     cn.create(inv2["id"], credit_kind="write_off", date="2026-03-06", reason="Uncollectable", user=BOSS)
     with pytest.raises(ServiceError) as exc:  # open is now 0
         cn.create(inv2["id"], credit_kind="write_off", date="2026-03-07", reason="Again", user=BOSS)
@@ -118,8 +118,8 @@ def test_write_off_only_when_open(repo, sales, pay, cn):
 
 def test_write_off_does_not_consume_a_credit_note_number(repo, sales, pay, cn):
     init(repo)
-    a = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
-    b = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    a = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
+    b = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     wo = cn.create(a["id"], credit_kind="write_off", date="2026-03-06", reason="Lost", user=BOSS)
     st = cn.create(b["id"], credit_kind="storno", date="2026-03-06", reason="Cancel", user=BOSS)
     assert "number" not in wo and st["number"] == "RK-2026-0001"
@@ -127,7 +127,7 @@ def test_write_off_does_not_consume_a_credit_note_number(repo, sales, pay, cn):
 
 def test_write_off_per_rate_group_is_the_complement(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("1000.00", "19"), line("500.00", "7")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("1000.00", "19"), line("500.00", "7")])["id"])
     pay.record(inv["id"], date="2026-03-05", amount=Decimal("500.01"), user=BOSS)  # odd cent over two groups
     note = cn.create(inv["id"], credit_kind="write_off", date="2026-03-06", reason="Lost", user=BOSS)
     assert note["issued"]["gross"] == "1224.99"  # 1725.00 - 500.01
@@ -137,7 +137,7 @@ def test_write_off_per_rate_group_is_the_complement(repo, sales, pay, cn):
 
 def test_write_off_in_a_locked_month_is_409_and_in_an_open_month_never_drifts(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-01-05", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-01-05", [line("100.00")])["id"])
     lock_through(repo, 1)
     with pytest.raises(ServiceError) as exc:
         cn.create(inv["id"], credit_kind="write_off", date="2026-01-20", reason="Lost", user=BOSS)
@@ -148,7 +148,7 @@ def test_write_off_in_a_locked_month_is_409_and_in_an_open_month_never_drifts(re
 
 def written_off_then_locked(repo, sales, pay, cn, vat):
     init(repo, income="accrual", vat=vat)
-    inv = sales.finalize("invoices", draft(repo, "2026-01-05", [line("1000.00")])["id"])
+    inv = send(sales, draft(repo, "2026-01-05", [line("1000.00")])["id"])
     pay.record(inv["id"], date="2026-01-10", amount=Decimal("595.00"), user=BOSS)
     cn.create(inv["id"], credit_kind="write_off", date="2026-02-02", reason="Lost", user=BOSS)
     lock_through(repo, 2)
@@ -187,7 +187,7 @@ def cents_of(ln) -> int:
 def test_p3_settle_discount(repo, sales, pay, cn):
     case = next(c for c in ORACLE["payment_cases"] if c["id"] == "P3")
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("1000.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("1000.00")])["id"])
     sd = case["settle_discount"]
     result = cn.settle_discount(
         inv["id"], date=sd["date"], amount_paid=Decimal(sd["amount_paid"]) / 100, note="Skonto", user=BOSS
@@ -211,8 +211,8 @@ def test_p3_settle_discount(repo, sales, pay, cn):
 def test_settle_discount_leaves_exactly_zero_on_odd_cent_multi_rate_invoices(repo, sales, pay, cn):
     init(repo)
     for paid in ["1000.01", "1234.57", "0.01", "1561.32", "1500.33"]:
-        inv = sales.finalize(
-            "invoices",
+        inv = send(
+            sales,
             draft(repo, "2026-02-01", [line("999.99", "19"), line("333.33", "7"), line("12.34", "19")])["id"],
         )
         cn.settle_discount(inv["id"], date="2026-02-10", amount_paid=Decimal(paid), user=BOSS)
@@ -223,7 +223,7 @@ def test_settle_discount_leaves_exactly_zero_on_odd_cent_multi_rate_invoices(rep
 
 def test_settle_discount_rejects_a_payment_that_covers_the_open_amount(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
     with pytest.raises(ServiceError) as exc:
         cn.settle_discount(inv["id"], date="2026-02-10", amount_paid=Decimal("119.00"), user=BOSS)
     assert exc.value.status == 422
@@ -232,7 +232,7 @@ def test_settle_discount_rejects_a_payment_that_covers_the_open_amount(repo, sal
 
 def test_settle_discount_is_atomic(repo, sales, pay, cn, monkeypatch):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-02-01", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-02-01", [line("100.00")])["id"])
 
     def boom(*a, **k):
         raise ServiceError(500, "boom")
@@ -317,7 +317,7 @@ def stat_rows(entry):
 
 def treatment_invoice(repo, sales, income, treatment):
     init(repo, income=income, vat="soll", small_business=treatment == "small_business")
-    return sales.finalize("invoices", draft(repo, "2026-03-02", [line("1000.00", None)], tax_treatment=treatment)["id"])
+    return send(sales, draft(repo, "2026-03-02", [line("1000.00", None)], tax_treatment=treatment)["id"])
 
 
 STAT = {"eu_b2b_service": ("revenue_eu_svc", "EU_SVC"), "small_business": ("revenue_ku", "KU")}
@@ -380,7 +380,7 @@ def test_settle_discount_statistical_lines(repo, sales, pay, cn, income, treatme
 # ---------------------------------------------------------------- recovery in steps, order of dates, atomicity
 def test_partial_payment_then_second_payment_after_a_write_off(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])  # 100.00 + 19.00
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])  # 100.00 + 19.00
     cn.create(inv["id"], credit_kind="write_off", date="2026-03-06", reason="Lost", user=BOSS)
     pay.record(inv["id"], date="2026-03-10", amount=Decimal("50.00"), user=BOSS)
     (first,) = credits_of(repo, inv, "write_off_reversal")
@@ -407,7 +407,7 @@ def test_partial_payment_then_second_payment_after_a_write_off(repo, sales, pay,
 
 def test_payment_dated_before_the_write_off_still_reverses_it(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     cn.create(inv["id"], credit_kind="write_off", date="2026-03-12", reason="Lost", user=BOSS)
     pay.record(inv["id"], date="2026-03-05", amount=Decimal("119.00"), user=BOSS)
     (rev,) = credits_of(repo, inv, "write_off_reversal")
@@ -422,7 +422,7 @@ def test_payment_dated_before_the_write_off_still_reverses_it(repo, sales, pay, 
 
 def test_reversal_record_uses_the_injected_clock(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     cn.create(inv["id"], credit_kind="write_off", date="2026-03-06", reason="Lost", user=BOSS)
     pay.now = lambda: 1_700_000_000.0
     pay.record(inv["id"], date="2026-03-10", amount=Decimal("119.00"), user=BOSS)
@@ -432,7 +432,7 @@ def test_reversal_record_uses_the_injected_clock(repo, sales, pay, cn):
 
 def test_a_refund_never_triggers_a_reversal_even_with_cash_above_the_gross(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     pay.record(inv["id"], date="2026-03-03", amount=Decimal("119.00"), user=BOSS)
     cn.create(inv["id"], credit_kind="partial", date="2026-03-04", reason="Part", amounts={"19": "50.00"}, user=BOSS)
     # cash 119.00 > current gross 59.50: 59.50 is owed back; refunding part of it never reverses anything
@@ -442,7 +442,7 @@ def test_a_refund_never_triggers_a_reversal_even_with_cash_above_the_gross(repo,
 
 def test_reversal_and_payment_are_atomic(repo, sales, pay, cn, monkeypatch):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")])["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")])["id"])
     cn.create(inv["id"], credit_kind="write_off", date="2026-03-06", reason="Lost", user=BOSS)
     n_entries = len(entries(repo))
 
@@ -458,7 +458,7 @@ def test_reversal_and_payment_are_atomic(repo, sales, pay, cn, monkeypatch):
 
 def test_a_fully_written_off_invoice_has_nothing_open_to_be_overdue(repo, sales, pay, cn):
     init(repo)
-    inv = sales.finalize("invoices", draft(repo, "2026-03-02", [line("100.00")], due_date="2026-03-16")["id"])
+    inv = send(sales, draft(repo, "2026-03-02", [line("100.00")], due_date="2026-03-16")["id"])
     cn.create(inv["id"], credit_kind="write_off", date="2026-03-20", reason="Lost", user=BOSS)
     view = sales.invoice_view(repo.get("invoices", inv["id"]))
     assert view["open_amount"] == "0.00" and view["credited_amount"] == "119.00"
@@ -469,7 +469,7 @@ def test_settle_discount_in_a_locked_month_dates_the_credit_in_the_open_month_an
     repo, sales, pay, cn
 ):
     init(repo, vat="ist")
-    inv = sales.finalize("invoices", draft(repo, "2026-01-05", [line("1000.00")])["id"])
+    inv = send(sales, draft(repo, "2026-01-05", [line("1000.00")])["id"])
     lock_through(repo, 1)
     result = cn.settle_discount(inv["id"], date="2026-01-20", amount_paid=Decimal("1000.00"), user=BOSS)
     credit = result["credit_note"]
@@ -480,7 +480,7 @@ def test_settle_discount_in_a_locked_month_dates_the_credit_in_the_open_month_an
     view = sales.invoice_view(repo.get("invoices", inv["id"]))
     assert view["open_amount"] == "0.00" and view["status"] == "paid"
     # the payment is still checked against the invoice date
-    inv2 = sales.finalize("invoices", draft(repo, "2026-02-03", [line("100.00")])["id"])
+    inv2 = send(sales, draft(repo, "2026-02-03", [line("100.00")])["id"])
     with pytest.raises(ServiceError) as exc:
         cn.settle_discount(inv2["id"], date="2026-02-01", amount_paid=Decimal("100.00"), user=BOSS)
     assert exc.value.status == 422
