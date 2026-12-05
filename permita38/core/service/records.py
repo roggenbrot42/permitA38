@@ -411,6 +411,8 @@ class RecordService:
             )
         if oc and new_status == "paid":
             raise ServiceError(422, "An order confirmation cannot be paid.")
+        if not oc and old.get(CANCELLED_UNSENT) and new_status != "cancelled":
+            raise ServiceError(409, "The invoice is cancelled. Reopen it first.")
         if not old.get("number"):
             # only an unnumbered draft is forced to draft; legacy unnumbered sent/paid/cancelled keep their status
             doc["status"] = "draft" if old_status == "draft" else old_status

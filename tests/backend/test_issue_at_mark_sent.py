@@ -209,3 +209,33 @@ def test_reopen_removes_the_cancelled_unsent_marker(repo, sales):
     sales.update_invoice(BOSS, inv["id"], {**inv, "status": "cancelled"})
     sales.reopen_invoice(inv["id"], "cancelled by mistake")
     assert "cancelled_unsent" not in repo.get("invoices", inv["id"])
+
+
+@pytest.mark.parametrize("status", ["sent", "paid", "final"])
+def test_a_cancelled_unsent_invoice_cannot_change_status_by_put(repo, sales, status):
+    inv = a1_final(repo, sales)
+    sales.update_invoice(BOSS, inv["id"], {**inv, "status": "cancelled"})
+    stored = repo.get("invoices", inv["id"])
+    with pytest.raises(ServiceError) as exc:
+        sales.update_invoice(BOSS, inv["id"], {**stored, "status": status, "paid_date": "2026-01-20"})
+    assert (exc.value.status, exc.value.message) == (409, "The invoice is cancelled. Reopen it first.")
+    after = repo.get("invoices", inv["id"])
+    assert after["status"] == "cancelled" and "issued" not in after and entries(repo) == []
+
+
+def test_a_cancelled_unsent_invoice_may_keep_its_status_and_change_notes(repo, sales):
+    inv = a1_final(repo, sales)
+    sales.update_invoice(BOSS, inv["id"], {**inv, "status": "cancelled"})
+    stored = repo.get("invoices", inv["id"])
+    sales.update_invoice(BOSS, inv["id"], {**stored, "notes": "kept"})
+    after = repo.get("invoices", inv["id"])
+    assert after["status"] == "cancelled" and after["notes"] == "kept" and after["cancelled_unsent"] is True
+
+
+def test_reopen_of_a_cancelled_unsent_invoice_then_mark_sent_issues_and_posts(repo, sales):
+    inv = a1_final(repo, sales)
+    sales.update_invoice(BOSS, inv["id"], {**inv, "status": "cancelled"})
+    reopened = sales.reopen_invoice(inv["id"], "cancelled by mistake")
+    sales.update_invoice(BOSS, inv["id"], {**reopened, "status": "sent"})
+    after = repo.get("invoices", inv["id"])
+    assert after["status"] == "sent" and "issued" in after and entries(repo) != []

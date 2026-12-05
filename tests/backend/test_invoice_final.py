@@ -68,6 +68,9 @@ def test_final_can_be_edited_and_keeps_number(boss_client, make):
     assert r.status_code == 200 and r.json()["status"] == "final" and r.json()["number"] == inv["number"]
 
 
+REOPEN_FIRST = "The invoice is cancelled. Reopen it first."
+
+
 @pytest.mark.parametrize("target", ["sent", "paid", "cancelled"])
 def test_final_to_issued_statuses_is_allowed(boss_client, make, target):
     rid = make()
@@ -84,8 +87,8 @@ CANCEL_MSG = "The invoice is issued; issue a cancellation (credit note) instead"
         ("sent", "paid", None),
         ("paid", "paid", None),
         ("cancelled", "cancelled", None),
-        ("cancelled", "sent", None),  # never issued: still free
-        ("cancelled", "paid", None),
+        ("cancelled", "sent", REOPEN_FIRST),  # never issued: only reopen brings it back (alpha9-merge.md 3)
+        ("cancelled", "paid", REOPEN_FIRST),
         ("paid", "sent", "The invoice is paid; reverse the payment instead"),
         ("sent", "cancelled", CANCEL_MSG),  # issued: only a credit note cancels (alpha9-merge.md 1)
         ("paid", "cancelled", CANCEL_MSG),
@@ -106,7 +109,7 @@ def test_issued_statuses_move_between_each_other(boss_client, make, start, targe
     [
         ("sent", ISSUED_MSG),
         ("paid", ISSUED_MSG),
-        ("cancelled", 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).'),
+        ("cancelled", REOPEN_FIRST),
     ],
 )
 def test_put_to_final_from_issued_is_refused(boss_client, make, start, detail):
@@ -123,7 +126,13 @@ def test_put_to_draft_of_numbered_invoice_is_refused(boss_client, make, start):
     if start != "final":
         _set(boss_client, rid, start)
     r = _put_status(boss_client, rid, "draft")
-    expected = ISSUED_MSG if start in ("sent", "paid") else "A numbered invoice cannot go back to draft."
+    expected = (
+        ISSUED_MSG
+        if start in ("sent", "paid")
+        else REOPEN_FIRST
+        if start == "cancelled"
+        else "A numbered invoice cannot go back to draft."
+    )
     assert r.status_code == 409 and r.json()["detail"] == expected
 
 

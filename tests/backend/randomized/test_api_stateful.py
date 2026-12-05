@@ -660,6 +660,8 @@ class ApiMachine(RuleBasedStateMachine):
             return None
         old_status = old.get("status") or "draft"
         new_status = body.get("status") or old_status
+        if old.get("cancelled_unsent") and new_status != "cancelled":
+            return "The invoice is cancelled. Reopen it first."
         if new_status == "final" and old_status != "final":
             return 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).'
         if new_status == "draft":
@@ -1404,8 +1406,6 @@ class ApiMachine(RuleBasedStateMachine):
         if issued:
             self.check_issued_update(rid, body, r)
             return
-        if coll == "invoices" and old["status"] == "cancelled" and status in ("sent", "paid"):
-            return  # a cancelled (never issued) invoice goes back to final only via reopen: see the open decision
         if coll == "invoices" and old["status"] == "final" and status in ("sent", "paid"):
             self.check_issue_from_final(rid, body, r, days)
             return
