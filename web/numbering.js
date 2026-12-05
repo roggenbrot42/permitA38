@@ -30,23 +30,23 @@
 
   function card(type, st) {
     const f = fieldsFor(type, st);
-    const chips = TOKENS.map(t => `<button type="button" class="sm" data-a="numToken" data-type="${type}" data-t="${esc(t)}">${esc(t)}</button>`).join(' ');
+    const chips = TOKENS.map(t => `<button type="button" class="sm" data-a="numToken" data-type="${esc(type)}" data-t="${esc(t)}">${esc(t)}</button>`).join(' ');
     return `<div class="card" data-numcard="${type}">
       <h2>${esc(LABEL[type])}</h2>
       <div class="field"><label for="${f.pattern}">Pattern</label>
-        <input id="${f.pattern}" value="${esc(st.pattern)}" data-numlive="${type}" maxlength="100">
+        <input id="${f.pattern}" value="${esc(st.pattern)}" data-numlive="${esc(type)}" maxlength="100">
         <div class="row small" style="margin-top:6px">${chips}</div>
         <div class="muted small">Literal text is kept as typed. Example: RE-{year}-{n:04d} gives RE-2026-0043.</div></div>
       <div class="row">
         <div class="field"><label for="${f.reset}">Sequence restarts</label>
-          <select id="${f.reset}" data-numlive="${type}">${RESETS.map(([v, l]) => `<option value="${v}" ${v === st.reset ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+          <select id="${f.reset}" data-numlive="${esc(type)}">${RESETS.map(([v, l]) => `<option value="${esc(v)}" ${v === st.reset ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
         <div class="field"><label for="${f.next}">Next number (start)</label>
-          <input id="${f.next}" type="number" min="1" step="1" placeholder="${esc(st.highest_in_period + 1)}" data-numlive="${type}">
+          <input id="${f.next}" type="number" min="1" step="1" placeholder="${esc(st.highest_in_period + 1)}" data-numlive="${esc(type)}">
           <div class="muted small">Leave empty to keep the current counter. Currently highest in this period: ${esc(st.highest_in_period)}.</div></div>
       </div>
       <div id="${f.prev}" class="small" style="margin:8px 0"></div>
       <div class="field"><label for="${f.reason}">Reason (for the history)</label><input id="${f.reason}" maxlength="500" placeholder="e.g. continue after the old tool"></div>
-      <div class="actions"><button class="primary" data-a="numSave" data-type="${type}">Save ${esc(LABEL[type].toLowerCase())} numbering</button></div>
+      <div class="actions"><button class="primary" data-a="numSave" data-type="${esc(type)}">Save ${esc(LABEL[type].toLowerCase())} numbering</button></div>
     </div>`;
   }
 
@@ -95,13 +95,14 @@
 
   /* ---------- switch wizard ---------- */
   A.numWizard = () => {
-    const type = val('n_wizard_type') || 'invoice';
+    const picked = val('n_wizard_type');
+    const type = Object.prototype.hasOwnProperty.call(LABEL, picked) ? picked : 'invoice';
     const guess = guessFromLast(val('n_wizard_last'));
     const box = document.getElementById('n_wizard_out');
     if (!guess) { box.innerHTML = '<span class="bad">Enter the last number your old tool used, for example RE-2026-1042.</span>'; return; }
     box.innerHTML = `<div>Pattern guess: <code>${esc(guess.pattern)}</code>, next number <b>${esc(guess.next)}</b>.</div>
       <div class="muted small">Check the preview below, then apply it to the ${esc(LABEL[type].toLowerCase())} numbering.</div>
-      <div class="actions"><button class="primary" data-a="numWizardApply" data-type="${type}" data-p="${esc(guess.pattern)}" data-n="${guess.next}">Use this for ${esc(LABEL[type].toLowerCase())}</button></div>`;
+      <div class="actions"><button class="primary" data-a="numWizardApply" data-type="${esc(type)}" data-p="${esc(guess.pattern)}" data-n="${esc(guess.next)}">Use this for ${esc(LABEL[type].toLowerCase())}</button></div>`;
   };
   A.numWizardApply = async el => {
     const type = el.dataset.type;

@@ -1,0 +1,6 @@
+name: permitA38 CodeQL config
+queries:
+  - uses: security-and-quality
+query-filters:
+  - exclude:
+      id: py/ineffectual-statement   # `...` bodies of Protocol / abstract methods throughout the code
