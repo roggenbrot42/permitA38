@@ -586,7 +586,7 @@ function progressStrip(d, contract) {
   const ocs = (S.d.order_confirmations || []).filter(o => o.offer_id === d.id && o.status === 'sent');
   const cl = contract ? S.closing?.[contract.id] : null;   // GET contracts/closing: the same attribution as "Ready to close"
   const fulfilled = contract?.status === 'done';   // closing lists confirmed contracts only; a fulfilled one was invoiced and paid
-  const invoiced = fulfilled || (!!cl && Number(cl.invoiced) > 0), allPaid = fulfilled || (invoiced && cl.all_paid === true);
+  const invoiced = fulfilled || (!!cl && Money.cmp(cl.invoiced, 0) > 0), allPaid = fulfilled || (invoiced && cl.all_paid === true);
   const projHref = contract?.project_id ? '#/project/' + contract.project_id : '';
   const steps = [
     ['offer', 'Offer', true, ''],
