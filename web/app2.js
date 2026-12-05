@@ -118,7 +118,7 @@ PAGES.customer = async id => {
 };
 function docTable(rows) {
   if (!rows.length) return '<div class="empty">Nothing here yet.</div>';
-  return `<table><tr><th>No.</th><th>Type</th><th>Customer</th><th>Date</th><th class="num">Total</th><th>Status</th></tr>${rows.sort((a, b) => (b[1].date || '') < (a[1].date || '') ? -1 : 1).map(([coll, d]) => `<tr class="click" data-href="#/doc/${coll}/${d.id}"><td><b>${d.number ? esc(d.number) : d.kind === 'credit_note' ? '<span class="muted">write-off</span>' : '<span class="muted">No number yet</span>'}</b>${d.imported ? ' <span class="pill">imported</span>' : ''}<div class="small muted">${esc(d.title || '')}</div></td><td>${coll === 'offers' ? 'Offer' : d.kind === 'credit_note' ? `<span class="pill warn" data-cn-kind="${esc(d.credit_kind || '')}">${esc(cnKindLabel(d.credit_kind))}</span>` : 'Invoice'}</td><td>${esc(nameOf('customers', d.customer_id))}</td><td>${fmtDate(d.date)}</td><td class="num">${d.kind === 'credit_note' ? eur(cnSigned(d)) : eur(docTotal(d))}</td><td>${d.kind === 'credit_note' ? '' : statusPill(coll, d)}</td></tr>`).join('')}</table>`;
+  return `<table><tr><th>No.</th><th>Type</th><th>Customer</th><th>Date</th><th class="num">Total</th><th>Status</th></tr>${rows.sort((a, b) => (b[1].date || '') < (a[1].date || '') ? -1 : 1).map(([coll, d]) => `<tr class="click${coll === 'invoices' && d.status === 'cancelled' ? ' cancelled-row' : ''}" data-href="#/doc/${coll}/${d.id}"><td><b>${d.number ? esc(d.number) : d.kind === 'credit_note' ? '<span class="muted">write-off</span>' : '<span class="muted">No number yet</span>'}</b>${d.imported ? ' <span class="pill">imported</span>' : ''}<div class="small muted">${esc(d.title || '')}</div></td><td>${coll === 'offers' ? 'Offer' : d.kind === 'credit_note' ? `<span class="pill warn" data-cn-kind="${esc(d.credit_kind || '')}">${esc(cnKindLabel(d.credit_kind))}</span>` : 'Invoice'}</td><td>${esc(nameOf('customers', d.customer_id))}</td><td>${fmtDate(d.date)}</td><td class="num">${d.kind === 'credit_note' ? eur(cnSigned(d)) : eur(docTotal(d))}</td><td>${d.kind === 'credit_note' ? '' : statusPill(coll, d)}</td></tr>`).join('')}</table>`;
 }
 /** Credit notes (credit-notes-payments.md 4): the kind label, the gross as the issued snapshot says, shown negative in lists. */
 const CN_KINDS = { storno: 'Cancellation', partial: 'Credit note', discount: 'Discount', write_off: 'Write-off', write_off_reversal: 'Write-off reversal' };
@@ -135,12 +135,16 @@ function isWrittenOff(d) {
 }
 function statusPill(coll, d) {
   const late = coll === 'invoices' && isOverdue(d), wo = coll === 'invoices' && isWrittenOff(d);
-  const cls = late ? 'bad' : wo ? '' : { paid: 'good', accepted: 'good', sent: 'blue', rejected: 'bad', cancelled: 'bad', draft: 'warn' }[d.status] || '';
-  return `<span class="pill ${cls}">${late ? 'overdue' : wo ? 'written off' : esc(d.status)}</span>`;
+  const cls = late ? 'bad' : wo ? '' : { paid: 'good', accepted: 'good', sent: 'blue', rejected: 'bad', cancelled: 'bad', draft: 'warn', final: 'warn' }[d.status] || '';
+  return `<span class="pill ${cls}">${late ? 'overdue' : wo ? 'written off' : d.status === 'final' ? 'not sent' : esc(d.status)}</span>`;
 }
 
 /* ================= PROJECTS ================= */
 const COLORS = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#4b5563'];
+function invoiceProjectBtn(p, r) {
+  const customer = (p.kind || (p.customer_id ? 'customer' : 'internal')) !== 'internal';
+  return customer && !mZero(r.unbilled_revenue) && !mNeg(r.unbilled_revenue) && can('invoices', 'write') ? ` <button class="sm" data-a="invoiceProject" data-id="${p.id}">Invoice</button>` : '';
+}
 PAGES.projects = async () => {
   await loadAll(['projects', 'customers', 'tasks']);
   const rep = await api('GET', 'project-report');
@@ -150,7 +154,7 @@ PAGES.projects = async () => {
     const r = rep[p.id] || {}, pct = p.budget_hours ? Math.min(100, r.hours / p.budget_hours * 100) : 0;
     return `<tr class="click" data-href="#/project/${p.id}"><td><span class="dot" style="background:${esc(p.color || '#888')}"></span><b>${esc(p.name)}</b>${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? ' <span class="pill">internal</span>' : ''}</td><td>${esc(nameOf('customers', p.customer_id))}</td><td class="num">${hm(r.hours || 0)}</td>
     <td style="min-width:110px">${p.budget_hours ? `<div class="bar ${pct > 100 ? '' : ''}"><div style="width:${pct}%;${r.hours > p.budget_hours ? 'background:var(--bad)' : ''}"></div></div><span class="small muted">${num(r.hours, 0)} / ${p.budget_hours} h</span>` : '<span class="muted small">–</span>'}</td>
-    <td class="num">${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? '' : eur(r.revenue)}</td><td class="num">${mZero(r.unbilled_revenue) ? '' : eur(r.unbilled_revenue)}</td><td class="num ${mNeg(r.margin) ? 'free-bad' : ''}">${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? '' : eur(r.margin)}</td></tr>`;
+    <td class="num">${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? '' : eur(r.revenue)}</td><td class="num">${mZero(r.unbilled_revenue) ? '' : eur(r.unbilled_revenue)}${invoiceProjectBtn(p, r)}</td><td class="num ${mNeg(r.margin) ? 'free-bad' : ''}">${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? '' : eur(r.margin)}</td></tr>`;
   }).join('')}</table>` : '<div class="empty">No projects yet. Create one to start tracking time.</div>'}</div>`;
 };
 A.editProject = el => {
@@ -182,8 +186,8 @@ PAGES.project = async id => {
   const writeC = can('contracts', 'write');
   const th = t => S.d.entries.filter(e => e.task_id === t.id).reduce((a, e) => a + e.minutes, 0) / 60;
   const ex = S.d.expenses.filter(e => e.project_id === id);
-  return `<div class="head"><div><a href="#/projects" class="small">← Projects</a><h1><span class="dot" style="background:${esc(p.color || '#888')}"></span>${esc(p.name)}</h1><div class="muted">${esc(nameOf('customers', p.customer_id) || ((p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? 'Internal project' : ''))}</div></div><span>${can('planning') ? `<button data-a="allocations" data-project="${esc(id)}">Allocations</button> ` : ''}<button data-a="editProject" data-id="${id}">Edit</button></span></div>
-  <div class="grid g4"><div class="card kpi"><div class="l">Hours</div><div class="v">${hm(r.hours || 0)}</div></div><div class="card kpi"><div class="l">Revenue (at rates)</div><div class="v">${eur(r.revenue)}</div></div><div class="card kpi"><div class="l">Costs</div><div class="v">${eur((r.cost || 0) + (r.expenses || 0))}</div><span class="small muted">team ${eur(r.cost)} · expenses ${eur(r.expenses)}</span></div><div class="card kpi ${r.margin < 0 ? 'bad' : 'good'}"><div class="l">Margin</div><div class="v">${eur(r.margin)}</div></div></div>
+  return `<div class="head"><div><a href="#/projects" class="small">← Projects</a><h1><span class="dot" style="background:${esc(p.color || '#888')}"></span>${esc(p.name)}</h1><div class="muted">${esc(nameOf('customers', p.customer_id) || ((p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? 'Internal project' : ''))}</div></div><span>${can('planning') ? `<button data-a="allocations" data-project="${esc(id)}">Allocations</button> ` : ''}${invoiceProjectBtn(p, r).trim()} <button data-a="editProject" data-id="${id}">Edit</button></span></div>
+  <div class="grid g4"><div class="card kpi"><div class="l">Hours</div><div class="v">${hm(r.hours || 0)}</div></div><div class="card kpi"><div class="l">Revenue (at rates)</div><div class="v">${eur(r.revenue)}</div></div><div class="card kpi"><div class="l">Costs</div><div class="v">${eur((r.cost || 0) + (r.expenses || 0))}</div><span class="small muted">team ${eur(r.cost)} · expenses ${eur(r.expenses)}</span></div><div class="card kpi ${mNeg(r.margin) ? 'bad' : 'good'}"><div class="l">Margin</div><div class="v">${eur(r.margin)}</div></div></div>
   ${can('contracts') ? `<div class="card"><div class="row" style="align-items:center"><h2 style="margin:0">Contracts</h2><div class="right auto">${writeC ? `<button class="primary" data-a="editContract" data-proj="${esc(id)}">+ New contract</button>` : ''}</div></div>
   ${mine.length ? `<table><tr><th>Contract</th><th>Period</th><th class="num">Hours</th><th class="num">Rate</th><th>Status</th></tr>${mine.map(c => `<tr data-id="${c.id}"${writeC ? ' class="click" data-a="editContract"' : ''}><td><b>${esc(c.title)}</b></td><td class="nowrap">${contractPeriod(c)}</td><td class="num">${contractHours(c)}</td><td class="num">${mZero(c.rate) ? '' : eur(c.rate)}</td><td>${contractPill(c)}</td></tr>`).join('')}</table>` : '<div class="empty">No contracts for this project yet.</div>'}
   ${others ? `<div class="small muted" style="margin-top:10px">${others} more ${others === 1 ? 'contract' : 'contracts'} of ${esc(nameOf('customers', p.customer_id))} without a project${can('planning') ? ' – <a href="#/plan/contracts">show in Planning</a>' : ''}</div>` : ''}</div>` : ''}
@@ -251,7 +255,7 @@ A.billTime = el => {
 
 let DOC = null;
 /** An issued invoice (numbered, not a draft) is frozen (credit-notes-payments.md 2.1). */
-const isFrozen = d => !!d && d.coll === 'invoices' && !!d.id && (d.kind === 'credit_note' || (!!d.number && d.status !== 'draft'));
+const isFrozen = d => !!d && d.coll === 'invoices' && !!d.id && (d.kind === 'credit_note' || (!!d.number && d.status !== 'draft' && d.status !== 'final'));
 /** Tax treatment of an invoice (spec 5): standard or eu_b2b_service; small_business is set by the year and shown fixed. */
 function taxField(d, frozen, smallYear) {
   const cur = d.tax_treatment || 'standard', fixed = smallYear || cur === 'small_business';
@@ -305,7 +309,8 @@ PAGES.doc = async (coll, id) => {
     if (!rec) { DOC = null; return `<div class="card"><h2>Not found</h2><p class="muted">This ${isInv ? 'invoice' : 'offer'} does not exist (any more).</p><a href="#/sales/${isInv ? 'invoices' : 'offers'}">← Back to ${isInv ? 'invoices' : 'offers'}</a></div>`; }
     DOC = { coll, ...rec, lines: rec.lines || [] };
   }
-  const d = DOC, locked = d.number && d.status !== 'draft', isNew = !d.id;
+  const d = DOC, isFinal = d.status === 'final', locked = d.number && d.status !== 'draft' && !isFinal, isNew = !d.id;
+  const canReopen = isInv && isBoss() && ['sent', 'cancelled'].includes(d.status);
   let nextNoHTML = '';
   if (d.status === 'draft' && !d.number && can('settings', 'write') && scopeOf('settings') === 'all') {
     try { const pv = await api('GET', 'numbering/preview?type=' + (isInv ? 'invoice' : 'offer')); if (pv?.next?.[0]) nextNoHTML = ` The next number is currently <b>${esc(pv.next[0])}</b> (<a href="#/numbering">change numbering</a>).`; } catch (e) { /* keep the plain banner */ }
@@ -317,13 +322,15 @@ PAGES.doc = async (coll, id) => {
   }
   const opt = (arr, cur) => arr.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const klein = s.kleinunternehmer;
-  const statuses = isInv ? [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']] : [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']];
+  const statuses = isInv ? (isFinal ? [['paid', 'Paid'], ['cancelled', 'Cancelled']] : [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']]) : [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']];
   const plan = d.plan || {};
   return `<div class="head"><div><a href="#/sales/${coll}" class="small">← ${isInv ? 'Invoices' : 'Offers'}</a><h1>${isInv ? 'Invoice' : 'Offer'} ${esc(d.number || '')} ${d.id ? statusPill(coll, d) : '<span class="pill warn">draft – not saved yet</span>'}</h1></div>
     <div class="row tight" style="flex:none">${d.id ? `<button data-a="docPdf">Preview PDF</button>` : ''}<button class="${d.number ? '' : 'primary'}" data-a="docSave">${d.status === 'draft' ? 'Save draft' : 'Save'}</button>
+    ${d.id && isInv && isFinal ? `<button class="primary" data-a="docMarkSent">Mark as sent</button>` : ''}${canReopen ? `<button data-a="docReopen">Back to not sent…</button>` : ''}
     ${d.id && !d.number ? `<button class="primary" data-a="docFinalize">Finalize & number</button>` : ''}${d.id && !d.number ? `<button class="danger" data-a="docDelete">Delete draft</button>` : ''}${d.id && d.number ? `<select style="width:auto" data-change="docStatus"><option value="">Set status…</option>${opt(statuses, '')}</select>` : ''}
     ${d.id && !isInv && d.number && d.status !== 'accepted' ? `<button data-a="docAccept">✓ Accepted → create project</button>` : ''}${d.id && !isInv ? `<button data-a="docToInvoice">→ Invoice</button>` : ''}</div></div>
   ${d.status === 'draft' && !d.number ? `<div class="banner info">This is a <b>draft</b>: it has no number yet, is not counted in revenue or planning, and the PDF is marked as a draft. It gets its ${isInv ? 'invoice' : 'offer'} number when you press <b>Finalize &amp; number</b>.${nextNoHTML}</div>` : ''}
+  ${isInv && isFinal ? `<div class="banner info">Finalized as ${esc(d.number)}, not sent yet. You can still change it. Press Mark as sent once you have sent it.</div>` : ''}
   ${frozen ? '<div class="banner info" id="d_frozen">Issued invoices are frozen; issue a credit note to correct one. Only the status label, due date, reference and notes can still be changed.</div>' : ''}
   ${locked && !frozen ? '<div class="banner">This document has a number and was probably sent. Changing it now changes the PDF – only edit for corrections.</div>' : ''}
   <div class="card"><div class="grid g3"><div class="field"><label>Customer</label><select id="d_cust" ${fz}>${opt([['', '— choose —'], ...S.d.customers.map(c => [c.id, c.name])], d.customer_id)}</select></div>
@@ -427,7 +434,7 @@ async function persistDoc(setStatus) {
   await loadAll([coll]); return r;
 }
 A.docSave = async () => { const wasNew = !DOC.id; const r = await persistDoc(); toast('Saved'); if (wasNew) location.hash = `#/doc/${DOC.coll}/${r.id}`; else render(); };
-A.docFinalize = async () => { await persistDoc(); const r = await api('POST', `${DOC.coll}/${DOC.id}/finalize`); DOC = { coll: DOC.coll, ...stripWarnings({ ...r }) }; toast('Finalized as ' + r.number); await loadAll([DOC.coll]); location.hash = `#/doc/${DOC.coll}/${r.id}`; render(); };
+A.docFinalize = async () => { await persistDoc(); const r = await api('POST', `${DOC.coll}/${DOC.id}/finalize`); DOC = { coll: DOC.coll, ...stripWarnings({ ...r }) }; toast(r.status === 'final' ? `Finalized as ${r.number} – not sent yet` : 'Finalized as ' + r.number); await loadAll([DOC.coll]); location.hash = `#/doc/${DOC.coll}/${r.id}`; render(); };
 A.docDelete = async () => {
   if (!window.confirm('Delete this draft? This cannot be undone.')) return;
   const coll = DOC.coll;
@@ -436,6 +443,18 @@ A.docDelete = async () => {
   location.hash = `#/sales/${coll}`;
 };
 A.docPdf = async () => { await persistDoc(); window.open(api.url(`${DOC.coll}/${DOC.id}/pdf`), '_blank'); };
+A.docMarkSent = async () => { await persistDoc('sent'); toast('Marked as sent'); render(); };
+A.docReopen = async () => {
+  const reason = (window.prompt('Only if this invoice never left your hands. Reason (kept in the numbering history):') || '').trim();
+  if (!reason) return;
+  const r = await api('POST', `invoices/${DOC.id}/reopen`, { reason });
+  DOC = { coll: 'invoices', ...stripWarnings({ ...r }) };
+  await loadAll(['invoices']); toast('Back to not sent'); render();
+};
+A.invoiceProject = async el => {
+  const inv = await api('POST', 'invoices/from-time', { project_id: el.dataset.id });   // errors show as a toast through guard()
+  await loadAll(['invoices', 'entries']); location.hash = '#/doc/invoices/' + inv.id;
+};
 A.docStatus = async el => {
   if (!el.value) return;
   syncDoc();

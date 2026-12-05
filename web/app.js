@@ -26,7 +26,7 @@ const invOpenDue = i => {
   return Money.cmp(open, 0) > 0 ? open : '0.00';
 };
 const isOverdue = (i, today = todayISO()) => {
-  if (!i || i.kind === 'credit_note' || i.status === 'draft' || !i.due_date || !(i.due_date < today)) return false;
+  if (!i || i.kind === 'credit_note' || ['draft', 'final'].includes(i.status) || !i.due_date || !(i.due_date < today)) return false;
   const open = invOpenAmount(i);
   return open === null ? i.status === 'sent' : Money.cmp(open, 0) > 0;
 };
@@ -275,7 +275,7 @@ const ROLE_LABEL = { boss: 'Boss', employee: 'Employee', accountant: 'Accountant
 function route() { const [p, ...a] = (location.hash.replace(/^#\/?/, '') || 'today').split('/'); return [p, a]; }
 function deny() { toast('Not available for your role'); const first = navFor()[0]; location.hash = '#/' + (first ? first[0] : 'today'); }
 /* a page whose area the role may read but not write: take the write controls away */
-const WRITE_ACTIONS = ['editCustomer', 'newDoc', 'billTime', 'billTimeInto', 'editProject', 'editTask', 'supNew', 'supEdit', 'supDelete', 'supAdopt', 'offNew', 'offEdit', 'offDelete', 'offReview', 'offAccept', 'offReject', 'offReopen', 'offUnaccept', 'allocCancel', 'docSave', 'docFinalize', 'docAccept', 'docToInvoice', 'payRecord', 'payReverse', 'addLine', 'saveSettings', 'editTemplate', 'editUser', 'delLine', 'docPdfDelete', 'newTrip', 'timerStart', 'timerStop', 'timerAdd', 'timerPlay'];
+const WRITE_ACTIONS = ['editCustomer', 'newDoc', 'billTime', 'billTimeInto', 'editProject', 'editTask', 'supNew', 'supEdit', 'supDelete', 'supAdopt', 'offNew', 'offEdit', 'offDelete', 'offReview', 'offAccept', 'offReject', 'offReopen', 'offUnaccept', 'allocCancel', 'docSave', 'docFinalize', 'docMarkSent', 'docReopen', 'invoiceProject', 'docAccept', 'docToInvoice', 'payRecord', 'payReverse', 'addLine', 'saveSettings', 'editTemplate', 'editUser', 'delLine', 'docPdfDelete', 'newTrip', 'timerStart', 'timerStop', 'timerAdd', 'timerPlay'];
 function lockPage(root, p) {
   root.querySelectorAll('[data-a]').forEach(el => { if (WRITE_ACTIONS.includes(el.dataset.a)) { if (el.tagName === 'TR') { delete el.dataset.a; el.classList.remove('click'); } else el.remove(); } });
   root.querySelectorAll('[data-change="docStatus"]').forEach(el => el.remove());

@@ -340,7 +340,7 @@ def _legacy_figures(store, year, s, klein, accrual):
     notes = invoice_state.group_by(invoice_state.credit_notes_of(invoices), "corrects_id")
     revenue_ids: set[str] = set()  # invoices that count as revenue; the credit notes of the others are not netted again
     for inv in invoices:
-        if inv.get("status") == "draft" or inv.get("kind") == "credit_note":
+        if inv.get("status") in ("draft", "final") or inv.get("kind") == "credit_note":
             continue
         t = doc_totals(dict(inv), s)
         st = invoice_state.derive(

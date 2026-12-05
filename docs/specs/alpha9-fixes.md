@@ -215,6 +215,38 @@ issued invoice.
   - afterwards the button is gone (the time is billed);
   - an internal project never shows it.
 
+## G. "Not sent" invoices must be resolved before the VAT return and the year end (maintainer, 2026-11-30)
+
+The maintainer's rule: by the time the VAT return (Umsatzsteuer-Voranmeldung) of a period or the year-end closing is
+made, every invoice of that period is either `sent` (or `paid`, which implies sent) or `cancelled`. A `final`
+invoice must not outlive its period, because it is left out of revenue and VAT (B2).
+
+Main has no VAT returns and no period closing yet, so alpha.9 **warns**. The hard gate comes with 0.5 (D, #216).
+The VAT period is taken as the **calendar month**, because no filing-frequency setting exists on main. Monthly is the
+strictest case and therefore the safe default.
+
+- **Overdue rule.** A `final` invoice is *past its period* when its `date` is before the first day of the current
+  month (local date). It is *past the year end* when its date is in an earlier calendar year.
+- **Web banners** (`web/app2.js`):
+  - **Where:** the invoice list (`#/sales/invoices`) and the Money page.
+  - **Count:** it is computed in the browser from `S.d.invoices`.
+  - **Warn banner** (`banner warn`): `N finalized invoice(s) not sent although their VAT month has ended. Mark them as
+    sent or cancel them before your VAT return.` The text links to the list filtered on `final`, or simply to
+    `#/sales/invoices`.
+  - **Bad banner** (`banner bad`): when any of them is past the year end, it adds `M of them are from an earlier year:
+    resolve them before the year-end closing.`
+  - **Editor banner:** the same rule. The editor of such an invoice shows the warn (or bad) text in its *not sent*
+    banner.
+- **check-db** (`permita38/core/service/integrity.py`): a **warning** (not an error) `invoice.final_past_period`
+  for each `final` invoice past its period. The message names number and date and says "past the year end" when that
+  applies. A warning never blocks anything.
+- **0.5 (#216):** saving a VAT return or a year closing for a period is refused (409) while a `final` invoice is dated
+  in it. Mark sent / cancel / paid stay allowed. Recorded in #216.
+- **Tests:**
+  - backend: integrity reports the warning for a final invoice dated last month and not for one dated today. The clock
+    is injected or the date is computed relative to today.
+  - browser: the banner shows the count for a final invoice dated in an earlier month.
+
 ## E. Work packages
 
 | WP | Agent | Files | Content |

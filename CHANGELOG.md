@@ -14,6 +14,21 @@ All notable changes to this project are documented here. The format is based on
 ### Changed
 - Tighter input validation for money: booleans and non-decimal strings are refused.
 
+### Added
+- **Invoice a project** (#218): the Projects overview and the project page have an *Invoice* button for a customer
+  project with unbilled time; it creates a draft invoice from that project's unbilled, billable time.
+
+### Fixed
+- **Finalize no longer means "sent"** (#214): a finalized invoice gets its number and the status *not sent*. It stays
+  editable and is not counted as outstanding, overdue, revenue or VAT until you press *Mark as sent*. The boss can take
+  an invoice that was marked sent or cancelled but never reached the customer back with *Back to not sent…* (reason
+  required, recorded in the numbering history; signed-in session only). Offers are unchanged.
+- **Cancelled invoices say so** (#215): the PDF of a cancelled invoice shows *STORNIERT* / *CANCELLED* and "This invoice
+  was cancelled." under the title, and the amount is struck through in the invoice list.
+- **Logo alignment** (#213): a fully transparent border around a PNG logo is cropped when the PDF is made, and the logo
+  is right-aligned with the page margin. Logos that are already stored are fixed without uploading them again.
+- Saving an invoice or offer without a status keeps its status (it used to fall back to draft).
+
 ## [0.4.0-alpha.8] - 2026-11-27
 
 Bugfix release for alpha.7: company logos on documents, editing custom document templates, and finding the numbering

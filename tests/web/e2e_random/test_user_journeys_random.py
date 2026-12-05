@@ -521,10 +521,16 @@ class Journey:
         self.m.counters[doc.kind] = n
         prefix = "AN" if doc.kind == "offers" else "RE"
         doc.number = f"{prefix}-{self.year}-{n:04d}"
-        doc.status = "sent"
+        # An invoice is finalized to "final" (pill "not sent"); an offer goes straight to "sent".
+        doc.status = "final" if doc.kind == "invoices" else "sent"
         self.click_render("[data-a=docFinalize]")
         h1 = norm(self.page.inner_text("main h1"))
-        assert doc.number in h1 and "sent" in h1, h1
+        if doc.kind == "invoices":
+            assert doc.number in h1 and h1.endswith("not sent"), h1
+            assert "not sent yet" in self.main_text()
+            assert self.page.locator("[data-a=docMarkSent]").count() == 1
+        else:
+            assert doc.number in h1 and h1.endswith("sent") and "not sent" not in h1, h1
         self.say(f"finalize {doc.kind[:-1]} {doc.number}")
 
     def a_finalize_offer(self):
@@ -584,6 +590,30 @@ class Journey:
 
     def a_finalize_invoice(self):
         self._finalize(self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "draft"]))
+
+    def a_mark_sent(self):
+        doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "final"])
+        self._open_doc(doc)
+        self.mark_old()
+        self.click_render("[data-a=docMarkSent]")
+        doc.status = "sent"
+        h1 = norm(self.page.inner_text("main h1"))
+        assert doc.number in h1 and h1.endswith("sent") and "not sent" not in h1, h1
+        assert self.page.locator("[data-a=docMarkSent]").count() == 0
+        self.say(f"mark {doc.number} as sent")
+
+    def a_reopen_invoice(self):
+        # The journey user is the boss: "Back to not sent..." asks for a reason with prompt().
+        doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "sent"])
+        self._open_doc(doc)
+        self.page.evaluate("() => { window.prompt = () => 'Never left my hands (fake demo reason)'; }")
+        self.click_render("[data-a=docReopen]")
+        doc.status = "final"
+        h1 = norm(self.page.inner_text("main h1"))
+        assert doc.number in h1 and h1.endswith("not sent"), h1
+        assert self.page.locator("[data-a=docMarkSent]").count() == 1
+        assert self.page.locator("[data-a=docReopen]").count() == 0
+        self.say(f"reopen {doc.number} back to not sent")
 
     def a_mark_paid(self):
         """Paid comes from recording a payment in the payments panel (the status menu has no "paid" any more)."""
@@ -845,9 +875,10 @@ class Journey:
             acts.append(("invoice_from_time", 5))
         if any(d.kind == "invoices" and d.status == "draft" for d in m.docs):
             acts.append(("finalize_invoice", 5))
+        if any(d.kind == "invoices" and d.status == "final" for d in m.docs):
+            acts.append(("mark_sent", 4))
         if any(d.kind == "invoices" and d.status == "sent" for d in m.docs):
-            acts.append(("mark_paid", 5))
-            acts.append(("storno_invoice", 1))
+            acts += [("mark_paid", 5), ("storno_invoice", 1), ("reopen_invoice", 1)]
         return acts
 
     def step(self):
