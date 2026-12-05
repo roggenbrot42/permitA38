@@ -71,6 +71,7 @@ def invoice(s, day, price, vat=19, **extra):
         },
     ).json()
     s.api("POST", f"invoices/{inv['id']}/finalize")
+    s.api("PUT", f"invoices/{inv['id']}", json={**s.api("GET", f"invoices/{inv['id']}").json(), "status": "sent"})
     return s.api("GET", f"invoices/{inv['id']}").json()
 
 

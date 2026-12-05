@@ -65,6 +65,7 @@ def eu_invoice(s, day, price, **extra):
         },
     ).json()
     s.api("POST", f"invoices/{inv['id']}/finalize")
+    s.api("PUT", f"invoices/{inv['id']}", json={**s.api("GET", f"invoices/{inv['id']}").json(), "status": "sent"})
     return inv
 
 
@@ -249,6 +250,7 @@ def test_export_422_lists_the_rows_and_keeps_the_page(browser, srv):
     )
     inv = srv.api("GET", "invoices").json()[0]
     srv.api("POST", f"invoices/{inv['id']}/finalize")
+    srv.api("PUT", f"invoices/{inv['id']}", json={**srv.api("GET", f"invoices/{inv['id']}").json(), "status": "sent"})
     rid = srv.api("POST", "zm", json={"year": 2026, "quarter": 1}).json()["id"]
     ctx, pg, problems = open_as(browser, srv, srv.token)
     pg.goto(srv.base + "/#/vat/zm/2026/1")

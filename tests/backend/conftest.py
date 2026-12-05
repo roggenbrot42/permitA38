@@ -337,6 +337,8 @@ def none_filed(monkeypatch):
         return real(self, params, user, today)
 
     monkeypatch.setattr(AccountingInitService, "run", run)
+
+
 @pytest.fixture(autouse=True)
 def _fast_sqlite(request, monkeypatch):
     """Run SQLite without fsync in tests (every test migrates a fresh database; fsync is very slow on Windows CI).

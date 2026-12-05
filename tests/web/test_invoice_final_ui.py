@@ -61,19 +61,12 @@ def test_final_invoice_flow(browser, srv):
     assert inv["title"] == "Demo job edited" and inv["status"] == "final"
 
     pg.click('button[data-a="docMarkSent"]')
-    pg.wait_for_selector('button[data-a="docReopen"]')
+    pg.wait_for_selector("#pay_panel")  # issued: frozen editor with the payments panel
     assert pg.locator("h1 .pill").inner_text() == "sent"
-    assert httpx.get(srv.base + f"/api/invoices/{iid}", headers=h).json()["status"] == "sent"
-
-    reasons = iter(["", "Never left the office"])
-    pg.on("dialog", lambda d: d.accept(next(reasons)))
-    pg.click('button[data-a="docReopen"]')  # empty reason: nothing happens
-    pg.wait_for_timeout(300)
-    assert httpx.get(srv.base + f"/api/invoices/{iid}", headers=h).json()["status"] == "sent"
-    pg.click('button[data-a="docReopen"]')
-    pg.wait_for_selector('button[data-a="docMarkSent"]')
-    assert pg.locator("h1 .pill").inner_text() == "not sent"
-    assert httpx.get(srv.base + f"/api/invoices/{iid}", headers=h).json()["status"] == "final"
+    sent = httpx.get(srv.base + f"/api/invoices/{iid}", headers=h).json()
+    assert sent["status"] == "sent" and sent["issued"]
+    assert pg.locator('button[data-a="docReopen"]').count() == 0  # no way back once issued
+    assert pg.locator('button[data-a="docMarkPaid"]').count() == 1
     assert errors == []
     ctx.close()
 
