@@ -30,12 +30,16 @@ def test_record_payment_marks_paid_with_date(make_page, live_server, api):
     page, _ = make_page(token=api.http.headers["Authorization"].split()[1])
     page.goto(live_server.url + f"/#/doc/invoices/{inv['id']}")
     page.wait_for_selector("#d_totals")
-    # finalize gives "not sent"; Mark as sent issues it (frozen), then Mark as paid PUTs paid (the server records the payment)
+    # finalize gives "not sent"; Mark as sent issues it (frozen), then the payments panel records the payment
     page.click("[data-a=docMarkSent]")
     page.wait_for_selector("[data-a=docMarkPaid]")
     assert page.locator("select[data-change=docStatus]").count() == 0
-    page.click("[data-a=docMarkPaid]")
-    page.wait_for_timeout(800)
+    # the payments panel records the open amount dated today (the "Mark as paid" button: see test_invoice_steps_ui)
+    page.click("[data-a=payRecord]")
+    page.wait_for_selector("#f_amount")
+    page.click("#m-save")
+    page.wait_for_selector("#f_amount", state="detached")
+    page.wait_for_timeout(300)
     rec = api.get(f"/invoices/{inv['id']}")
     assert rec["status"] == "paid" and rec["open_amount"] == "0.00"
     assert rec.get("paid_date") == date.today().isoformat()
@@ -48,6 +52,7 @@ def test_vat_rounding_is_half_up(api):
     cust = api.post("/customers", {"name": "Kunde Zwei"})
     inv = api.post("/invoices", {"customer_id": cust["id"], "lines": [{"description": "x", "qty": 1, "price": 621.5}]})
     inv = api.post(f"/invoices/{inv['id']}/finalize")
+    inv = api.http.put(f"/invoices/{inv['id']}", json={**inv, "status": "sent"}).json()  # issues it
     inv["status"], inv["paid_date"] = "paid", date.today().isoformat()
     r = api.http.put(f"/invoices/{inv['id']}", json=inv)
     assert r.status_code == 200, r.text
