@@ -271,6 +271,17 @@ A.billTime = el => {
   });
 };
 
+/* Step buttons of an invoice / order confirmation (spec W): Back, Next (primary), Cancel; a button without a step is not shown. */
+function stepButtons(coll, d) {
+  const isInv = coll === 'invoices', st = d.status, b = [], issued = !!d.issued;   // issued: the invoice has its snapshot (sent); credit notes and payments correct it
+  if (isInv && isBoss() && ['sent', 'cancelled'].includes(st) && !issued) b.push('<button data-a="docReopen">← Back to not sent…</button>');
+  if (isInv && st === 'paid' && !issued) b.push('<button data-a="docMarkUnpaid">← Mark unpaid</button>');
+  if (!isInv && st === 'cancelled') b.push('<button data-a="docUndoCancel">← Undo cancel</button>');
+  if (st === 'final') b.push('<button class="primary" data-a="docMarkSent">Mark as sent</button>');
+  if (isInv && st === 'sent') b.push('<button class="primary" data-a="docMarkPaid">Mark as paid</button>');
+  if (st === 'final' || (st === 'sent' && !(isInv && issued))) b.push('<button class="danger" data-a="docCancel">Cancel</button>');   // an issued invoice is cancelled with a storno credit note
+  return b.join('');
+}
 let DOC = null;
 /** An issued invoice (numbered, not a draft) is frozen (credit-notes-payments.md 2.1). */
 const isFrozen = d => !!d && d.coll === 'invoices' && !!d.id && (d.kind === 'credit_note' || (!!d.number && d.status !== 'draft' && d.status !== 'final'));
@@ -328,7 +339,6 @@ PAGES.doc = async (coll, id) => {
     DOC = { coll, ...rec, lines: rec.lines || [] };
   }
   const d = DOC, isFinal = d.status === 'final', locked = d.number && d.status !== 'draft' && !isFinal, isNew = !d.id;
-  const canReopen = isInv && isBoss() && ['sent', 'cancelled'].includes(d.status);
   let nextNoHTML = '';
   if (isOffer && d.id && d.number) await loadClosing();
   if (d.status === 'draft' && !d.number && can('settings', 'write') && scopeOf('settings') === 'all') {
@@ -341,7 +351,7 @@ PAGES.doc = async (coll, id) => {
   }
   const opt = (arr, cur) => arr.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const klein = s.kleinunternehmer;
-  const statuses = isOc ? [['sent', 'Sent'], ['cancelled', 'Cancelled']] : isInv ? (isFinal ? [['paid', 'Paid'], ['cancelled', 'Cancelled']] : [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']]) : [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']];
+  const statuses = [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']];   // offers only: invoices and order confirmations use step buttons
   const plan = d.plan || {};
   const contract = isOffer && d.id ? (S.d.contracts || []).find(c => c.offer_id === d.id) : null;
   const canPo = isOffer && d.id && d.number && ['sent', 'accepted'].includes(d.status);
@@ -351,8 +361,8 @@ PAGES.doc = async (coll, id) => {
   const heading = isInv ? 'Invoice' : isOc ? 'Order confirmation' : 'Offer';
   return `<div class="head"><div><a href="#/sales/${coll}" class="small">← ${isInv ? 'Invoices' : isOc ? 'Order confirmations' : 'Offers'}</a><h1>${heading} ${esc(d.number || '')} ${d.id ? statusPill(coll, d) : '<span class="pill warn">draft – not saved yet</span>'}</h1></div>
     <div class="row tight" style="flex:none">${d.id ? `<button data-a="docPdf">Preview PDF</button>` : ''}<button class="${d.number ? '' : 'primary'}" data-a="docSave">${d.status === 'draft' ? 'Save draft' : 'Save'}</button>
-    ${d.id && (isInv || isOc) && isFinal ? `<button class="primary" data-a="docMarkSent">Mark as sent</button>` : ''}${canReopen ? `<button data-a="docReopen">Back to not sent…</button>` : ''}
-    ${d.id && !d.number ? `<button class="primary" data-a="docFinalize">Finalize & number</button>` : ''}${d.id && !d.number ? `<button class="danger" data-a="docDelete">Delete draft</button>` : ''}${d.id && d.number ? `<select style="width:auto" data-change="docStatus"><option value="">Set status…</option>${opt(statuses, '')}</select>` : ''}
+    ${d.id && d.number && (isInv || isOc) ? stepButtons(coll, d) : ''}
+    ${d.id && !d.number ? `<button class="primary" data-a="docFinalize">Finalize & number</button>` : ''}${d.id && !d.number ? `<button class="danger" data-a="docDelete">Delete draft</button>` : ''}${d.id && d.number && isOffer ? `<select style="width:auto" data-change="docStatus"><option value="">Set status…</option>${opt(statuses, '')}</select>` : ''}
     ${canPo ? `<button data-a="docRecordPo">${d.po_number ? 'Change order (PO)…' : 'Record order (PO)…'}</button>` : ''}${isOffer && d.po_number && !liveOc ? `<button data-a="docToOc">→ Order confirmation</button>` : ''}
     ${canAccept ? `<button data-a="docAccept">Create contract &amp; project</button>` : ''}${d.id && isOffer ? `<button data-a="docToInvoice">→ Invoice</button>` : ''}</div></div>
   ${isOffer && d.id && d.number ? progressStrip(d, contract) : ''}
@@ -501,6 +511,21 @@ A.invoiceProject = async el => {
   const inv = await api('POST', 'invoices/from-time', { project_id: el.dataset.id });   // errors show as a toast through guard()
   await loadAll(['invoices', 'entries']); location.hash = '#/doc/invoices/' + inv.id;
 };
+A.docMarkPaid = async () => {   // the server turns "paid" into a payment of the open amount dated today; other dates / partial amounts: payments panel
+  await persistDoc('paid'); toast('Marked as paid'); render();
+};
+A.docMarkUnpaid = async () => {
+  if (!confirm('Mark invoice ' + DOC.number + ' as unpaid? The payment date is cleared.')) return;
+  syncDoc(); DOC.paid_date = null;
+  const pd = $('#d_paid'); if (pd) pd.value = '';
+  await persistDoc('sent'); toast('Marked as unpaid'); render();
+};
+A.docCancel = async () => {
+  const inv = DOC.coll === 'invoices';
+  if (!confirm(inv ? `Cancel invoice ${DOC.number}? It keeps its number; the PDF is stamped STORNIERT.` : `Cancel order confirmation ${DOC.number}? It keeps its number.`)) return;
+  await persistDoc('cancelled'); toast('Cancelled'); render();
+};
+A.docUndoCancel = async () => { await persistDoc('sent'); toast('Cancel undone'); render(); };
 A.docStatus = async el => {
   if (!el.value) return;
   syncDoc();

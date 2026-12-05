@@ -30,11 +30,11 @@ def test_record_payment_marks_paid_with_date(make_page, live_server, api):
     page, _ = make_page(token=api.http.headers["Authorization"].split()[1])
     page.goto(live_server.url + f"/#/doc/invoices/{inv['id']}")
     page.wait_for_selector("#d_totals")
-    # an issued invoice is frozen: the status menu has no "paid" any more, the payments panel records it
-    assert page.locator("select[data-change=docStatus] option[value=paid]").count() == 0
-    page.click("[data-a=payRecord]")
-    page.click("#m-save")
-    page.wait_for_selector("#modal-root:empty", state="attached")
+    # finalize gives "not sent"; Mark as sent issues it (frozen), then Mark as paid PUTs paid (the server records the payment)
+    page.click("[data-a=docMarkSent]")
+    page.wait_for_selector("[data-a=docMarkPaid]")
+    assert page.locator("select[data-change=docStatus]").count() == 0
+    page.click("[data-a=docMarkPaid]")
     page.wait_for_timeout(800)
     rec = api.get(f"/invoices/{inv['id']}")
     assert rec["status"] == "paid" and rec["open_amount"] == "0.00"

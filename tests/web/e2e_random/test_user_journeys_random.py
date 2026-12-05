@@ -100,6 +100,7 @@ class MDoc:
     status: str = "draft"
     id: str | None = None
     project_name: str | None = None
+    po_number: str | None = None
 
     def totals(self):
         net = Decimal(0)
@@ -142,7 +143,10 @@ class Model:
     contracts: int = 0
     allocs: list[tuple[str, float, str, str]] = field(default_factory=list)  # (project id, h/week, start, end)
     credit_notes: int = 0  # numbered credit notes issued through the UI; they are documents in /api/invoices too
-    counters: dict = field(default_factory=lambda: {"tag": 0, "name": 0, "offers": 0, "invoices": 0})
+    counters: dict = field(
+        default_factory=lambda: {"tag": 0, "name": 0, "offers": 0, "invoices": 0, "order_confirmations": 0}
+    )
+    ocs: list = field(default_factory=list)  # (number, status, po_number, offer id, id) of the order confirmations
 
     def absent_days(self) -> set[date]:
         out = set()
@@ -549,6 +553,35 @@ class Journey:
         self.say(f"accept {doc.number} -> project {doc.title!r}, contract={doc.plan}")
         assert norm(self.page.inner_text("main h1")) == doc.title
 
+    def a_order_confirmation(self):
+        """A customer's PO on a sent offer (typed in the form, no file), then the confirmation: finalize, send."""
+        doc = self.rng.choice([d for d in self.m.docs if d.kind == "offers" and d.status == "sent"])
+        self._open_doc(doc)
+        po = f"PO-{self.m.counters['name']}-{self.rng.randint(100, 999)}"
+        self.m.counters["name"] += 1
+        self.page.click('[data-a="docRecordPo"]')
+        self.page.wait_for_selector("#f_po_number")
+        self.fill_form({"po_number": po, "po_date": self.today.isoformat()})
+        self.submit_modal()
+        doc.status, doc.po_number = "accepted", po
+        self.page.wait_for_selector("[data-po-line]")
+        assert po in self.page.inner_text("[data-po-line]")
+        self.page.wait_for_selector('[data-step="po"][data-done]')
+        self.click_render('[data-a="docToOc"]')
+        assert "/doc/order_confirmations/" in self.page.evaluate("() => location.hash")
+        oc_id = self.hash_id()
+        n = self.m.counters["order_confirmations"] + 1
+        self.m.counters["order_confirmations"] = n
+        number = f"AB-{self.year}-{n:04d}"
+        self.click_render('[data-a="docFinalize"]')
+        h1 = norm(self.page.inner_text("main h1"))
+        assert number in h1 and h1.endswith("not sent"), h1
+        self.click_render('[data-a="docMarkSent"]')
+        h1 = norm(self.page.inner_text("main h1"))
+        assert number in h1 and h1.endswith("sent") and "not sent" not in h1, h1
+        self.m.ocs.append((number, "sent", po, doc.id, oc_id))
+        self.say(f"PO {po} on {doc.number} -> order confirmation {number} sent")
+
     def a_invoice_from_time(self):
         cust = self.rng.choice(
             sorted({e.project.customer.id: e.project.customer for e in self.m.unbilled()}.values(), key=lambda c: c.id)
@@ -620,12 +653,12 @@ class Journey:
         doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "sent"])
         self._open_doc(doc)
         assert self.page.locator("#d_frozen").count() == 1, "an issued invoice is shown frozen"
-        assert self.page.locator("select[data-change=docStatus] option[value=paid]").count() == 0
-        self.page.click("[data-a=payRecord]")
-        # the dialog is prefilled with today and the open amount; the user only confirms
-        assert self.page.input_value("#f_date") == self.today.isoformat()
-        assert self.page.input_value("#f_amount") not in ("", "0", "0,00", "0.00")
-        self.submit_modal()
+        assert self.page.locator("select[data-change=docStatus]").count() == 0
+        # "Mark as paid" PUTs status paid; the server records a payment of the open amount dated today
+        self.page.click("[data-a=docMarkPaid]")
+        self.page.wait_for_selector("#pay_open")
+        self.page.wait_for_function("document.querySelector('#pay_open').innerText.trim().startsWith('0,00')")
+        self.page.wait_for_timeout(200)
         doc.status = "paid"
         self.say(f"record payment for {doc.number}")
         assert "paid" in norm(self.page.inner_text("main h1"))
@@ -821,6 +854,11 @@ class Journey:
                 if d.number:
                     pdf = api.http.get(f"/{kind}/{d.id}/pdf")
                     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF"), pdf.status_code
+        ocs = {d["number"]: d for d in api.get("/order_confirmations")}
+        assert set(ocs) == {o[0] for o in m.ocs}, (set(ocs), m.ocs)
+        for number, status, po, offer_id, oc_id in m.ocs:
+            rec = ocs[number]
+            assert (rec["status"], rec["po_number"], rec["offer_id"], rec["id"]) == (status, po, offer_id, oc_id), rec
         exps = {x["vendor"]: x for x in api.get("/expenses")}
         assert set(exps) == {e.vendor for e in m.expenses}
         for e in m.expenses:
@@ -870,7 +908,7 @@ class Journey:
         if any(d.kind == "offers" and d.status == "draft" for d in m.docs):
             acts.append(("finalize_offer", 4))
         if any(d.kind == "offers" and d.status == "sent" for d in m.docs):
-            acts.append(("accept_offer", 3))
+            acts += [("accept_offer", 3), ("order_confirmation", 2)]
         if m.unbilled():
             acts.append(("invoice_from_time", 5))
         if any(d.kind == "invoices" and d.status == "draft" for d in m.docs):

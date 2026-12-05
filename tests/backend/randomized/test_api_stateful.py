@@ -1661,11 +1661,16 @@ class ApiMachine(RuleBasedStateMachine):
         if (g := self.gate(s, boss_only=True)) is not None:
             assert r.status_code == g
             return
-        if any(c.get("offer_id") == rid for c in self.m["contracts"].values()):
-            # a second accept would create a second project and contract
-            assert r.status_code == 409 and r.json() == {"detail": "The contract for this offer already exists."}, (
-                r.text
-            )
+        if not self.m["offers"][rid].get("number") or self.m["offers"][rid]["status"] not in ("sent", "accepted"):
+            assert r.status_code == 409 and r.json() == {"detail": "Finalize and send the offer first."}, r.text
+            return
+        if any(c.get("offer_id") == rid for c in self.m["contracts"].values()) or any(
+            p.get("offer_id") == rid for p in self.m["projects"].values()
+        ):
+            # a second accept would create a second project and contract (R1.2)
+            assert r.status_code == 409 and r.json() == {
+                "detail": "The contract or project for this offer already exists."
+            }, r.text
             return
         offer0 = self.m["offers"][rid]
         plan0 = offer0.get("plan") or {}
@@ -1714,7 +1719,8 @@ class ApiMachine(RuleBasedStateMachine):
                 and proj.get("customer_id") == offer.get("customer_id")
             )
         offer["status"] = "accepted"
-        self.bodies[rid] = {**self.bodies[rid], "status": "accepted"}
+        offer["project_id"] = proj["id"]  # R1.1: the offer is linked to the project it created or widened
+        self.bodies[rid] = {**self.bodies[rid], "status": "accepted", "project_id": proj["id"]}
         self.m["projects"][proj["id"]] = DEFAULTS["projects"] | {
             k: v for k, v in proj.items() if v is not None and k not in ("created", "updated")
         }
@@ -1772,7 +1778,7 @@ class ApiMachine(RuleBasedStateMachine):
         if (g := self.gate(s, boss_only=True)) is not None:
             assert r.status_code == g
             return
-        if not number.strip() or len(number.strip()) > 200 or po_date in ("2026-02-30", "31.03.2026", ""):
+        if len(number) > 200 or po_date in ("2026-02-30", "31.03.2026", ""):
             assert r.status_code == 422, r.text  # the strict body is checked before the lookup
             return
         offer = self.m["offers"].get(rid)
@@ -1782,16 +1788,21 @@ class ApiMachine(RuleBasedStateMachine):
         if not offer.get("number") or offer["status"] not in ("sent", "accepted"):
             assert r.status_code == 409 and r.json() == {"detail": "Finalize and send the offer first."}, r.text
             return
+        if not number.strip():
+            assert r.status_code == 422 and r.json() == {"detail": "The PO number is required"}, r.text
+            return
         live = self.live_oc(rid)
-        if live and live[0].get("number"):
-            want = f"The order confirmation {live[0]['number']} quotes this PO; cancel it first."
+        if live:  # R1.4: any live confirmation, a draft included, quotes the PO
+            want = (
+                f"The order confirmation {live[0].get('number') or 'draft'} quotes this PO; cancel or delete it first."
+            )
             assert r.status_code == 409 and r.json() == {"detail": want}, r.text
             return
         if attachment == "unknown":
             assert r.status_code == 422, r.text
             return
         assert r.status_code == 200, r.text
-        offer["po_number"], offer["po_date"] = number.strip(), po_date
+        offer["po_number"], offer["po_date"] = number, po_date  # stored as typed
         if attachment == "real":
             offer["po_attachment"] = body["po_attachment"]
         else:
