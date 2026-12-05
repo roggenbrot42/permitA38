@@ -92,6 +92,14 @@ def test_invoice_imported_as_paid_before_the_start_gets_no_baseline(repo, svc):
     assert repo.list("payments") == []
 
 
+def test_cancelled_invoice_imported_before_the_start_gets_a_snapshot_and_no_entry(repo, svc):
+    init(repo, start="2026-03-01")
+    run(svc, HEAD + ROWS)
+    a3 = by_number(repo)["A-3"]
+    assert a3["issued"] and a3["status"] == "cancelled" and a3["review"] == "cancelled_import"
+    assert [k for k in keys(repo) if a3["id"] in k] == []  # neither open: nor issue:
+
+
 def test_row_in_a_locked_month_is_refused_and_the_batch_writes_nothing(repo, svc):
     init(repo)
     lock_through(repo, 1)

@@ -159,8 +159,9 @@ class SalesService:
             doc["issued"] = build_snapshot(self.store, {**doc, "date": base.isoformat()}, st, base)
         doc = self.store.save("invoices", doc)
         self.postings.post_issue({**doc, "date": base.isoformat()}, user)
-        if start is not None and base < start and not doc.get("credit_kind"):
-            # sent after the initialisation, dated before it: the pre-start baseline now (accounting.md 16)
+        if start is not None and base < start and not doc.get("credit_kind") and doc.get("status") != "cancelled":
+            # sent after the initialisation, dated before it: the pre-start baseline now (accounting.md 16);
+            # a cancelled invoice is no open receivable, so it gets the snapshot but no baseline
             OpeningItemService(self.store, self.postings.journal).sync_invoice({**doc, "date": base.isoformat()}, user)
         return doc
 
