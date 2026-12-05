@@ -120,9 +120,9 @@ GitHub accepts these reasons: `false positive`, `won't fix`, `used in tests`.
 Total: 54 alerts.
 
 ## 5. Keeping the list empty afterwards
-- Ask the maintainer whether to turn on **code-scanning merge protection** (a repository ruleset that blocks a PR
-  on new alerts of severity `error` and above, and on security `high` and above). Until then, the "Ready = CI green"
-  rule also covers new CodeQL alerts in the PR's check run.
+- **Code-scanning merge protection is on** (since 2026-12-05): repository ruleset "Code scanning merge protection
+  (main)" (id 28808257, default branch, no bypass). It blocks merging a PR into `main` when CodeQL reports new alerts
+  of severity `error` and above, or new security alerts of `high` and above. Existing alerts on `main` do not block.
 - Implementer and reviewer prompts for new packages say: "no new CodeQL alerts; dismissals only through the
   architect".
 
