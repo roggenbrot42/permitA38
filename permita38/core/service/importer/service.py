@@ -215,9 +215,9 @@ class ImportService:
             return saved
         if saved.get("status") == "cancelled":
             saved = self.store.save(coll, {**saved, "review": REVIEW_CANCELLED})
-        saved = self.sales.finalize(coll, saved["id"], SYSTEM_USER)
-        if saved.get("status") in ("sent", "paid", "cancelled") and not saved.get("issued"):
-            with self.store.transaction():  # issuing moved from finalize to Mark as sent (alpha9-merge.md 1)
+        with self.store.transaction():  # finalize and issue together (alpha9-merge.md 8.8)
+            saved = self.sales.finalize(coll, saved["id"], SYSTEM_USER)
+            if saved.get("status") in ("sent", "paid", "cancelled") and not saved.get("issued"):
                 saved = self.sales._issue(self.store.get(coll, saved["id"]) or saved, SYSTEM_USER)
         if (
             saved.get("status") == "paid"

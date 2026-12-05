@@ -11,8 +11,11 @@ from permita38.core.errors import ServiceError
 from permita38.core.service.accounting_init import AccountingInitService
 from permita38.core.service.final_gate import final_invoices_between
 from permita38.core.service.locks import LockService
+from permita38.core.service.records import RecordService
+from permita38.core.service.sales import SalesService
 from permita38.core.service.zm_reports import ZmReportService
 
+from .test_issue_posting import customer, draft, line
 from .test_vat_returns import TODAY, USER, journal, make_service, repo  # TODAY = 2026-06-15
 from .test_year_closing import USER as BOSS
 from .test_year_closing import eur, make_world
@@ -141,3 +144,100 @@ def test_init_refuses_with_a_final_invoice_before_the_start(repo):
     invoice(repo, "inv002", "R-2", "2026-01-01", "final")  # on the start: not before it
     refused(lambda: AccountingInitService(repo).run(INIT, BOSS), "inv001", label="before the accounting start")
     assert "accounting.start" not in repo.settings() and repo.find("fiscal_years") == []
+
+
+# ------------------------------------------------------------------ real invoices, real Mark as sent
+def real_final(repo, day: str, **extra) -> str:
+    """A real invoice through ``SalesService.finalize``: status ``final``, numbered, no snapshot."""
+    inv = draft(repo, day, [line("100.00")], customer=customer(repo), **extra)
+    out = SalesService(repo, RecordService(repo)).finalize("invoices", inv["id"])
+    assert out["status"] == "final"
+    return out["id"]
+
+
+def mark_sent(repo, ident: str) -> None:
+    sales = SalesService(repo, RecordService(repo))
+    inv = repo.get("invoices", ident)
+    sales.update_invoice({"id": "u1x000", "role": "boss"}, ident, {**inv, "status": "sent"})
+    assert repo.get("invoices", ident)["status"] == "sent"
+
+
+def test_lock_refuses_a_real_final_invoice_then_passes_after_mark_as_sent(repo, locks):
+    ident = real_final(repo, "2026-02-10")
+    refused(lambda: locks.lock_up_to(2026, 2, "manual", "u1"), ident, label="2026-01..2026-02")
+    mark_sent(repo, ident)
+    assert [(r["year"], r["month"]) for r in locks.lock_up_to(2026, 2, "manual", "u1")] == [(2026, 1), (2026, 2)]
+
+
+def test_vat_return_refuses_a_real_final_invoice_then_passes_after_mark_as_sent(repo):
+    svc = make_service(repo)
+    ident = real_final(repo, "2026-01-20")
+    d = svc.create_draft(2026, "month", 1)
+    refused(lambda: svc.finalize(d["id"], USER), ident, label="2026-01")
+    mark_sent(repo, ident)
+    assert svc.finalize(d["id"], USER)["status"] == "final"
+
+
+def test_zm_passes_the_gate_after_mark_as_sent(repo):
+    zm = ZmReportService(repo, today=lambda: TODAY, clock=lambda: 1_800_000_000)
+    ident = real_final(repo, "2026-03-20")
+    d = zm.create_draft(2026, 1)
+    refused(lambda: zm.finalize(d["id"], USER), ident, label="Q1 2026")
+    mark_sent(repo, ident)
+    with pytest.raises(ServiceError) as err:
+        zm.finalize(d["id"], USER)
+    assert err.value.status == 422  # past the gate
+
+
+def test_eur_year_end_refuses_a_real_final_invoice_then_passes_after_mark_as_sent(eur):
+    w = eur
+    w.lock_november()
+    ident = real_final(w.repo, "2025-12-10")
+    refused(lambda: w.closing.end_year(2025, BOSS), ident, label="2025")
+    mark_sent(w.repo, ident)
+    assert w.closing.end_year(2025, BOSS)["closed_at"] is not None
+
+
+# ------------------------------------------------------------------ the performance date counts (spec 8.5)
+def test_a_late_invoice_for_earlier_work_blocks_the_earlier_month(repo, locks):
+    invoice(repo, "inv001", "R-1", "2026-02-03", "final", service_to="2026-01-20")
+    refused(lambda: locks.lock_up_to(2026, 1, "manual", "u1"), "inv001", label="2026-01")
+    assert final_invoices_between(repo, date(2026, 2, 1), date(2026, 2, 28))[0]["id"] == "inv001"  # still its own date
+
+
+def test_the_later_of_service_to_and_service_date_decides(repo):
+    invoice(repo, "inv001", "R-1", "2026-02-10", "final", service_date="2026-03-01", service_to="2026-03-05")
+    assert [r["id"] for r in final_invoices_between(repo, date(2026, 3, 5), date(2026, 3, 5))] == ["inv001"]
+    assert final_invoices_between(repo, date(2026, 3, 6), date(2026, 3, 31)) == []
+    assert final_invoices_between(repo, date(2026, 1, 1), date(2026, 1, 31)) == []
+
+
+def test_q4_work_invoiced_in_q1_blocks_the_q4_zm(repo):
+    zm = ZmReportService(repo, today=lambda: TODAY, clock=lambda: 1_800_000_000)
+    invoice(repo, "inv001", "R-1", "2026-01-15", "final", service_date="2025-12-20")
+    repo.save("fiscal_years", {**repo.find("fiscal_years", year=2026)[0], "id": "fy2025x", "year": 2025})
+    d = zm.create_draft(2025, 4)
+    refused(lambda: zm.finalize(d["id"], USER), "inv001", label="Q4 2025")
+
+
+# ------------------------------------------------------------------ HTTP
+def test_the_manual_lock_route_answers_409_with_the_final_invoices(boss_client):
+    c = boss_client
+    made = c.post("/api/accounting/years", json={"year": 2026, "chart": "skr03", "income_basis": "eur"})
+    assert made.status_code == 201, made.text
+    cust = c.post("/api/customers", json={"name": "Demo Client GmbH"}).json()
+    inv = c.post(
+        "/api/invoices",
+        json={
+            "customer_id": cust["id"],
+            "date": "2026-02-10",
+            "lines": [{"description": "Work", "qty": 1, "price": "100.00", "vat": "19"}],
+        },
+    ).json()
+    done = c.post(f"/api/invoices/{inv['id']}/finalize")
+    assert done.status_code == 200, done.text
+    r = c.post("/api/accounting/locks", json={"year": 2026, "month": 2})
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert "finalized invoice(s) not sent" in body["detail"]
+    assert body["final_invoices"] == [{"id": inv["id"], "number": done.json()["number"], "date": "2026-02-10"}]

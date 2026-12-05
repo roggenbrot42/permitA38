@@ -171,6 +171,40 @@ def test_an_issued_invoice_without_a_snapshot(repo, books):
     assert codes(repo) == [("accounting.invoice_no_snapshot", "invnosnap")]
 
 
+def test_final_and_cancelled_unsent_invoices_give_no_snapshot_warning(repo, books):
+    repo.save("invoices", {"id": "invfinal1", "number": "R-8", "status": "final", "date": "2026-04-01", "lines": []})
+    repo.save(
+        "invoices",
+        {"id": "invcanc01", "number": "R-7", "status": "cancelled", "cancelled_unsent": True, "date": "2026-04-02",
+         "lines": []},
+    )  # fmt: skip
+    assert codes(repo) == []
+
+
+def test_a_legacy_cancelled_invoice_without_snapshot_is_reported(repo, books):
+    repo.save("invoices", {"id": "invcanc02", "number": "R-6", "status": "sent", "date": "2026-04-02", "lines": []})
+    assert codes(repo) == [("accounting.invoice_no_snapshot", "invcanc02")]
+
+
+def _late_snapshot(issued_at: int) -> dict:
+    return {"rates": {}, "issued_at": issued_at}
+
+
+def test_an_invoice_dated_before_the_start_but_sent_late_is_warned(repo, books):
+    first = min(e["created_at"] for e in repo.list("journal_entries"))
+    repo.save(
+        "invoices",
+        {"id": "invlate01", "number": "R-5", "status": "sent", "date": "2025-12-20", "lines": [],
+         "issued": _late_snapshot(first + 1000)},
+    )  # fmt: skip
+    repo.save(
+        "invoices",
+        {"id": "invlate02", "number": "R-4", "status": "sent", "date": "2025-12-21", "lines": [],
+         "issued": _late_snapshot(first)},
+    )  # fmt: skip
+    assert codes(repo, "invoice.") == [("invoice.issued_before_start_late", "invlate01")]
+
+
 def test_an_invoice_before_the_start_is_not_reported(repo, books):
     repo.save("invoices", {"id": "invold01", "number": "R-0", "status": "sent", "date": "2025-12-31", "lines": []})
     assert codes(repo) == []

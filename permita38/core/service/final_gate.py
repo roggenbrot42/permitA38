@@ -22,9 +22,16 @@ def _is_credit(row: Any) -> bool:
     return row.get("kind") == "credit_note" or bool(row.get("credit_kind"))
 
 
+def _performance_day(inv: Any, fallback: date) -> date:
+    """The later of ``service_to`` / ``service_date`` when present, else the invoice date."""
+    days = [d for d in (_day(inv.get("service_to")), _day(inv.get("service_date"))) if d is not None]
+    return max(days) if days else fallback
+
+
 def final_invoices_between(store: Repository, start: date, end: date) -> list[dict[str, Any]]:
     """``[{id, number, date}]`` of the invoices (no credit notes) with status ``final``, or a legacy numbered ``draft``,
-    dated in ``start``..``end`` (inclusive), sorted by date and number."""
+    whose invoice date or performance date (the later of ``service_to`` / ``service_date``, else the date) lies in
+    ``start``..``end`` (inclusive; docs/specs/alpha9-merge.md 8.5), sorted by date and number."""
     out: list[dict[str, Any]] = []
     for inv in store.list("invoices"):
         if _is_credit(inv):
@@ -33,7 +40,9 @@ def final_invoices_between(store: Repository, start: date, end: date) -> list[di
         if status != "final" and not (status == "draft" and inv.get("number")):
             continue
         day = _day(inv.get("date"))
-        if day is None or not start <= day <= end:
+        if day is None:
+            continue
+        if not (start <= day <= end or start <= _performance_day(inv, day) <= end):
             continue
         out.append({"id": str(inv["id"]), "number": inv.get("number"), "date": day.isoformat()})
     out.sort(key=lambda r: (r["date"], str(r["number"] or "")))

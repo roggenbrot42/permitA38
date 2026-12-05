@@ -33,6 +33,7 @@ from permita38.core.repository import Repository
 from permita38.core.repository import schema as _schema
 from permita38.core.repository.dialect import ROW_LOCAL_KINDS
 from permita38.core.repository.schema import GUARDS, TABLES, fits
+from permita38.core.service import invoice_state
 from permita38.core.settings import effective_settings
 
 ERROR, WARNING, INFO = "error", "warning", "info"
@@ -815,13 +816,28 @@ def _issued_invoices(ctx: Ctx, start: date) -> Iterable[dict]:
     for inv in ctx.rows("invoices"):
         day = _day(inv.get("date"))
         if (
-            inv.get("status", "draft") != "draft"
+            invoice_state.is_issued(inv)
             and inv.get("kind") != _CN
             and not inv.get("credit_kind")
             and day is not None
             and day >= start
         ):
             yield inv
+
+
+def _issued_late_before_start(inv: dict, start: date, init_at: int | None) -> bool:
+    """An issued invoice dated before the start whose snapshot ``issued_at`` is after the initialisation time (or
+    after the start itself when no initialisation time is known)."""
+    day = _day(inv.get("date"))
+    snap = inv.get("issued")
+    at = snap.get("issued_at") if isinstance(snap, dict) else None
+    if day is None or day >= start or inv.get("kind") == _CN or inv.get("credit_kind"):
+        return False
+    if not invoice_state.is_issued(inv) or not isinstance(at, int | float) or isinstance(at, bool):
+        return False
+    if init_at is not None:
+        return at > init_at
+    return date.fromtimestamp(at) > start
 
 
 def _has_rates(doc: dict) -> bool:
@@ -836,7 +852,14 @@ def rule_accounting_sanity(ctx: Ctx) -> Iterable[Finding]:
     if start is None:
         return
     keys = {r.get("event_key") for r in ctx.rows("journal_entries")}
+    stamps = [r["created_at"] for r in ctx.rows("journal_entries") if isinstance(r.get("created_at"), int)]
+    init_at = min(stamps) if stamps else None  # the opening entries are posted at the initialisation
     by_id = {r["id"]: r for r in ctx.rows("invoices") if isinstance(r.get("id"), str)}
+    for inv in ctx.rows("invoices"):
+        if _issued_late_before_start(inv, start, init_at):
+            yield Finding("invoice.issued_before_start_late", WARNING, "invoices", inv.get("id"), "issued",
+                          "dated before the accounting start but sent after the initialisation. "
+                          "Its VAT belongs to a period outside the app")  # fmt: skip
     for inv in _issued_invoices(ctx, start):
         if not _has_rates(inv):
             yield Finding("accounting.invoice_no_snapshot", WARNING, "invoices", inv.get("id"), "issued",
