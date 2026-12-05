@@ -11,6 +11,9 @@ migrations).
 * **Posted** means it also has its `issue` journal entry. The entry is written at Mark as sent when the invoice's
   year is initialised; otherwise the initialisation replay writes it.
 * `draft` and `final` invoices are never issued. A legacy numbered `draft` (R1.3) counts as `final`.
+* **Legacy data** (written before 0.5, no snapshot): a `sent`/`paid` invoice without a snapshot counts as issued
+  (`credit-notes-payments.md` 2.3, legacy read rule); its snapshot is taken at the initialisation. A `cancelled`
+  invoice without a snapshot does not (it goes to the review list, E24).
 * One helper, `invoice_state.is_issued(inv)`, decides "issued" everywhere. It replaces every `status != "draft"`
   style check in `core/service/`, `core/accounting/`, the initialisation, `finance_journal`, the DATEV export, the
   UStVA/ZM drill-down and the stateful model. The implementer greps for them; the reviewer greps again.
@@ -44,6 +47,8 @@ migrations).
   that may clear the snapshot; the guard or the service rule that keeps the snapshot unchanged gets this one
   exception.
 * **Never issued** (`cancelled` from `final`): allowed.
+* **Issued, not posted, with payment rows or credit notes:** refused with **409** `The invoice has payments or
+  credit notes; reverse them first.` Removing the snapshot would leave them without their invoice.
 
 All of alpha.9's other reopen rules stay: boss only, session only, a reason, the `numbering_log` row, and the
 refusal of imported originals. The initialisation replay treats `final` like `draft`.
