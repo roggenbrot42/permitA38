@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from permita38.core.errors import ServiceError
 from permita38.core.repository import Repository
 from permita38.core.repository.base import Record
+from permita38.core.service.final_gate import check_no_final_invoices
 from permita38.core.settings import accounting_start
 
 COLLECTION = "period_locks"
@@ -104,7 +105,16 @@ class LockService:
         """The months ``lock_up_to`` would lock now, in order (empty when everything up to it is locked)."""
         self._validate(year, month)
         done = {(int(r["year"]), int(r["month"])) for r in self.store.list(COLLECTION)}
-        return [ym for ym in _months(self._start(), (year, month)) if ym not in done]
+        todo = [ym for ym in _months(self._start(), (year, month)) if ym not in done]
+        if todo:
+            first, last = todo[0], todo[-1]
+            label = f"{first[0]}-{first[1]:02d}"
+            if first != last:
+                label += f"..{last[0]}-{last[1]:02d}"
+            check_no_final_invoices(
+                self.store, date(first[0], first[1], 1), first_day_after(*last) - timedelta(days=1), label
+            )
+        return todo
 
     # ---------- write
     def lock_up_to(self, year: int, month: int, reason: str, by: str) -> list[Record]:

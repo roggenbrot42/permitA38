@@ -22,7 +22,7 @@ months locked after the replay. No SQL here.
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
 from typing import Any
 
@@ -34,6 +34,7 @@ from permita38.core.repository.base import Record
 from permita38.core.service import invoice_state
 from permita38.core.service.credit_notes import CreditNoteService
 from permita38.core.service.expense_postings import RC_TREATMENTS, ExpensePostingService
+from permita38.core.service.final_gate import check_no_final_invoices
 from permita38.core.service.fiscal_years import FiscalYearService
 from permita38.core.service.init_review import (
     ExternalPeriod,
@@ -138,7 +139,11 @@ def _is_credit(row: Mapping[str, Any]) -> bool:
 
 def _issued(row: Mapping[str, Any]) -> bool:
     """An invoice that was issued (not a draft, not a credit note)."""
-    return not _is_credit(row) and str(row.get("status") or "draft") != "draft" and _day(row.get("date")) is not None
+    return (
+        not _is_credit(row)
+        and str(row.get("status") or "draft") not in ("draft", "final")
+        and _day(row.get("date")) is not None
+    )
 
 
 class AccountingInitService:
@@ -310,6 +315,7 @@ class AccountingInitService:
             if accounting_start(self.store.settings()) is not None or self.store.settings().get(ACCOUNTING_START_KEY):
                 raise ServiceError(409, "Accounting is already initialised")
             start = self.start_of(params, today)
+            check_no_final_invoices(self.store, date.min, start - timedelta(days=1), "before the accounting start")
             review = self.check(params, today)
             answers = {r.key: r for r in params.review_resolutions}
             applier = self._applier(today)

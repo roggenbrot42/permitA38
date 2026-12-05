@@ -20,6 +20,7 @@ from permita38.core.accounting.types import Cents, Line, Role, TaxKey
 from permita38.core.errors import ServiceError
 from permita38.core.repository import Repository
 from permita38.core.repository.base import Record
+from permita38.core.service.final_gate import check_no_final_invoices
 from permita38.core.settings import effective_settings
 from permita38.core.vat import zm as zm_calc
 from permita38.core.vat.deadlines import period_bounds, zm_due
@@ -357,6 +358,8 @@ class ZmReportService:
                 orig = self._row(str(row["amends_id"]))
                 if orig.get("replaced_by") or not orig.get("filed_on"):
                     raise ServiceError(409, "The report to correct is not a filed, current report any more")
+            lo, hi = period_bounds(year, "quarter", quarter)
+            check_no_final_invoices(self.store, lo, hi, f"Q{quarter} {year}")
             rows, srcs = self._compute(
                 year, quarter, corrected=bool(row.get("amends_id")), previous=self._previous(row)
             )
