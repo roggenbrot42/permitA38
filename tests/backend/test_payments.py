@@ -410,9 +410,7 @@ def test_p6_issued_invoice_puts(boss_client, cust):
     assert put(boss_client, inv, lines=lines).status_code == codes[0]
     assert put(boss_client, inv, notes="Thanks").status_code == codes[1]
     assert put(boss_client, inv, status="cancelled").status_code == codes[2]
-    # alpha9-merge.md 1/6 supersedes the oracle's 422 (codes[3]): paid without paid_date pays the open amount today
-    assert codes[3] == 422
-    assert put(boss_client, inv, status="paid").status_code == 200
+    assert put(boss_client, inv, status="paid").status_code == codes[3]
 
 
 def test_finalize_response_always_carries_paid_date(boss_client, cust):

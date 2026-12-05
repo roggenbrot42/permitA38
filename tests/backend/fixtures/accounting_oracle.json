@@ -674,6 +674,6 @@
       {"change": "lines", "expect_status_code": 409},
       {"change": "unchanged record plus notes", "expect_status_code": 200},
       {"change": "status cancelled", "expect_status_code": 409},
-      {"change": "status paid without paid_date", "expect_status_code": 422}]}
+      {"change": "status paid without paid_date (pays the open amount dated today, alpha9-merge.md 1/6)", "expect_status_code": 200}]}
   ]
 }
