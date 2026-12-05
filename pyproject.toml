@@ -16,7 +16,7 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Accounting",
 ]
 dependencies = [
-    "fastapi>=0.115",
+    "fastapi>=0.165.1",  # 0.165.1 writes "format": "binary" for uploads; api/openapi.json is generated with it
     "uvicorn>=0.30",
     "pydantic>=2.7",
     "PyYAML>=6",
