@@ -6,7 +6,7 @@
       "name": "GPL-3.0-or-later",
       "url": "https://www.gnu.org/licenses/gpl-3.0.html"
     },
-    "version": "0.4.0a7"
+    "version": "0.4.0a9"
   },
   "paths": {
     "/api/health": {
@@ -4033,6 +4033,63 @@
         }
       }
     },
+    "/api/invoices/{rid}/reopen": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "take a sent or cancelled invoice back to final (not sent yet); boss only, logged with a reason",
+        "operationId": "reopen_invoice_api_invoices__rid__reopen_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReopenIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/invoices/{rid}/pdf": {
       "get": {
         "tags": [
@@ -4277,6 +4334,213 @@
         }
       }
     },
+    "/api/offers/{rid}/order": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Record Order",
+        "description": "Record the customer's order (PO) on a sent or accepted offer.",
+        "operationId": "record_order_api_offers__rid__order_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/offers/{rid}/to-order-confirmation": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Offer To Order Confirmation",
+        "operationId": "offer_to_order_confirmation_api_offers__rid__to_order_confirmation_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/order_confirmations/{rid}/finalize": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Finalize Order Confirmation",
+        "operationId": "finalize_order_confirmation_api_order_confirmations__rid__finalize_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/order_confirmations/{rid}/pdf": {
+      "get": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Order Confirmation Pdf",
+        "operationId": "order_confirmation_pdf_api_order_confirmations__rid__pdf_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/numbering/preview": {
       "get": {
         "tags": [
@@ -4300,7 +4564,8 @@
             "schema": {
               "enum": [
                 "invoice",
-                "offer"
+                "offer",
+                "order_confirmation"
               ],
               "type": "string",
               "default": "invoice",
@@ -4357,7 +4622,8 @@
             "schema": {
               "enum": [
                 "invoice",
-                "offer"
+                "offer",
+                "order_confirmation"
               ],
               "type": "string",
               "default": "invoice",
@@ -4511,7 +4777,8 @@
                 {
                   "enum": [
                     "invoice",
-                    "offer"
+                    "offer",
+                    "order_confirmation"
                   ],
                   "type": "string"
                 },
@@ -4764,6 +5031,40 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ]
+      }
+    },
+    "/api/contracts/closing": {
+      "get": {
+        "tags": [
+          "contracts"
+        ],
+        "summary": "value, invoiced, open and readiness to close per confirmed contract",
+        "operationId": "closing_api_contracts_closing_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "object",
+                  "title": "Response Closing Api Contracts Closing Get"
                 }
               }
             }
@@ -6611,6 +6912,235 @@
         }
       }
     },
+    "/api/order_confirmations": {
+      "get": {
+        "tags": [
+          "order_confirmations"
+        ],
+        "summary": "List Order Confirmations",
+        "operationId": "list_order_confirmations_api_order_confirmations_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Document"
+                  },
+                  "type": "array",
+                  "title": "Response List Order Confirmations Api Order Confirmations Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "order_confirmations"
+        ],
+        "summary": "Create Order Confirmations",
+        "operationId": "create_order_confirmations_api_order_confirmations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/permita38__api__routers__records___result___locals___Result__7"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ]
+      }
+    },
+    "/api/order_confirmations/{rid}": {
+      "get": {
+        "tags": [
+          "order_confirmations"
+        ],
+        "summary": "Get Order Confirmations",
+        "operationId": "get_order_confirmations_api_order_confirmations__rid__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "order_confirmations"
+        ],
+        "summary": "Update Order Confirmations",
+        "operationId": "update_order_confirmations_api_order_confirmations__rid__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/permita38__api__routers__records___result___locals___Result__7"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "order_confirmations"
+        ],
+        "summary": "Delete Order Confirmations",
+        "operationId": "delete_order_confirmations_api_order_confirmations__rid__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/expenses": {
       "get": {
         "tags": [
@@ -6665,7 +7195,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/permita38__api__routers__records___result___locals___Result__7"
+                  "$ref": "#/components/schemas/permita38__api__routers__records___result___locals___Result__8"
                 }
               }
             }
@@ -6781,7 +7311,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/permita38__api__routers__records___result___locals___Result__7"
+                  "$ref": "#/components/schemas/permita38__api__routers__records___result___locals___Result__8"
                 }
               }
             }
@@ -9167,6 +9697,67 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/permita38__api__routers__document_scans__ConfirmResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/offers/{rid}/order/read": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "read the customer's PO file locally and suggest the PO number and date; nothing is stored",
+        "operationId": "read_po_api_offers__rid__order_read_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "ApiToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-z]{6,32}$",
+              "title": "Rid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoReadIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoReadOut"
                 }
               }
             }
@@ -12571,6 +13162,39 @@
             ],
             "title": "Offer Id"
           },
+          "po_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Number"
+          },
+          "po_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Date"
+          },
+          "po_attachment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Attachment"
+          },
           "imported": {
             "anyOf": [
               {
@@ -12682,17 +13306,24 @@
             "title": "Project Id"
           },
           "status": {
-            "type": "string",
-            "enum": [
-              "draft",
-              "sent",
-              "accepted",
-              "rejected",
-              "paid",
-              "cancelled"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "final",
+                  "sent",
+                  "accepted",
+                  "rejected",
+                  "paid",
+                  "cancelled"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Status",
-            "default": "draft"
+            "title": "Status"
           },
           "date": {
             "anyOf": [
@@ -12891,6 +13522,41 @@
               }
             ],
             "title": "Offer Id"
+          },
+          "po_number": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Number"
+          },
+          "po_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Date"
+          },
+          "po_attachment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-z]{6,32}\\.[a-z0-9]{1,5}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Attachment"
           }
         },
         "additionalProperties": true,
@@ -13153,6 +13819,39 @@
               }
             ],
             "title": "Offer Id"
+          },
+          "po_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Number"
+          },
+          "po_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Date"
+          },
+          "po_attachment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Attachment"
           },
           "imported": {
             "anyOf": [
@@ -15578,7 +16277,8 @@
             "type": "string",
             "enum": [
               "invoice",
-              "offer"
+              "offer",
+              "order_confirmation"
             ],
             "title": "Type"
           },
@@ -15648,7 +16348,8 @@
             "type": "string",
             "enum": [
               "invoice",
-              "offer"
+              "offer",
+              "order_confirmation"
             ],
             "title": "Type"
           },
@@ -15718,6 +16419,39 @@
           "version"
         ],
         "title": "OcrInstalled"
+      },
+      "OrderIn": {
+        "properties": {
+          "po_number": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Po Number"
+          },
+          "po_date": {
+            "type": "string",
+            "title": "Po Date"
+          },
+          "po_attachment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-z]{6,32}\\.[a-z0-9]{1,5}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Attachment"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "po_number",
+          "po_date"
+        ],
+        "title": "OrderIn",
+        "description": "The customer's purchase order (PO) recorded on an offer."
       },
       "PasswordPayload": {
         "properties": {
@@ -16233,6 +16967,105 @@
         "additionalProperties": true,
         "type": "object",
         "title": "PlanIn"
+      },
+      "PoReadIn": {
+        "properties": {
+          "po_attachment": {
+            "type": "string",
+            "pattern": "^[0-9a-z]{6,32}\\.[a-z0-9]{1,5}$",
+            "title": "Po Attachment"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "po_attachment"
+        ],
+        "title": "PoReadIn"
+      },
+      "PoReadOut": {
+        "properties": {
+          "po_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Number"
+          },
+          "po_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Date"
+          },
+          "total_net": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Net"
+          },
+          "total_gross": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Gross"
+          },
+          "customer_matches": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Matches"
+          },
+          "total_matches": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Matches"
+          },
+          "ocr": {
+            "type": "boolean",
+            "title": "Ocr",
+            "default": false
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "title": "PoReadOut"
       },
       "Project": {
         "properties": {
@@ -16856,6 +17689,23 @@
         "type": "object",
         "title": "RejectIn"
       },
+      "ReopenIn": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ReopenIn",
+        "description": "Reason for taking a numbered invoice back to \"final\" (not sent yet)."
+      },
       "ResetPayload": {
         "properties": {
           "password": {
@@ -17380,6 +18230,16 @@
             "title": "Offer Reset",
             "default": "yearly"
           },
+          "order_confirmation_pattern": {
+            "type": "string",
+            "title": "Order Confirmation Pattern",
+            "default": "AB-{year}-{n:04d}"
+          },
+          "order_confirmation_reset": {
+            "type": "string",
+            "title": "Order Confirmation Reset",
+            "default": "yearly"
+          },
           "numbering_shared": {
             "type": "boolean",
             "title": "Numbering Shared",
@@ -17609,6 +18469,22 @@
             "title": "Offer Reset",
             "default": "yearly"
           },
+          "order_confirmation_pattern": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Order Confirmation Pattern",
+            "default": "AB-{year}-{n:04d}"
+          },
+          "order_confirmation_reset": {
+            "type": "string",
+            "enum": [
+              "never",
+              "yearly",
+              "monthly"
+            ],
+            "title": "Order Confirmation Reset",
+            "default": "yearly"
+          },
           "numbering_shared": {
             "type": "boolean",
             "title": "Numbering Shared",
@@ -17808,6 +18684,16 @@
           "offer_reset": {
             "type": "string",
             "title": "Offer Reset",
+            "default": "yearly"
+          },
+          "order_confirmation_pattern": {
+            "type": "string",
+            "title": "Order Confirmation Pattern",
+            "default": "AB-{year}-{n:04d}"
+          },
+          "order_confirmation_reset": {
+            "type": "string",
+            "title": "Order Confirmation Reset",
             "default": "yearly"
           },
           "numbering_shared": {
@@ -19303,6 +20189,28 @@
             ],
             "title": "Outro Offer"
           },
+          "intro_order_confirmation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intro Order Confirmation"
+          },
+          "outro_order_confirmation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outro Order Confirmation"
+          },
           "intro_invoice": {
             "anyOf": [
               {
@@ -19404,6 +20312,30 @@
               }
             ],
             "title": "Outro Offer"
+          },
+          "intro_order_confirmation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 5000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intro Order Confirmation"
+          },
+          "outro_order_confirmation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 5000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outro Order Confirmation"
           },
           "intro_invoice": {
             "anyOf": [
@@ -23046,6 +23978,39 @@
             ],
             "title": "Offer Id"
           },
+          "po_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Number"
+          },
+          "po_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Date"
+          },
+          "po_attachment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Attachment"
+          },
           "imported": {
             "anyOf": [
               {
@@ -23403,6 +24368,39 @@
             ],
             "title": "Offer Id"
           },
+          "po_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Number"
+          },
+          "po_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Date"
+          },
+          "po_attachment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Attachment"
+          },
           "imported": {
             "anyOf": [
               {
@@ -23505,6 +24503,396 @@
         "title": "DocumentResult"
       },
       "permita38__api__routers__records___result___locals___Result__7": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
+          "updated": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Id"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "draft"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "due_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Date"
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid Until"
+          },
+          "paid_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid Date"
+          },
+          "service_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service From"
+          },
+          "service_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service To"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "template_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Id"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "intro": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intro"
+          },
+          "outro": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outro"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "vat_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vat Rate"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/Line"
+            },
+            "type": "array",
+            "title": "Lines",
+            "default": []
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Plan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          },
+          "po_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Number"
+          },
+          "po_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Date"
+          },
+          "po_attachment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Po Attachment"
+          },
+          "imported": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imported"
+          },
+          "original_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Number"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "import_batch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Import Batch"
+          },
+          "totals_unverified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totals Unverified"
+          },
+          "original_pdf": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Pdf"
+          },
+          "planning_warnings": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planning Warnings"
+          },
+          "sanity_warnings": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sanity Warnings"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "DocumentResult"
+      },
+      "permita38__api__routers__records___result___locals___Result__8": {
         "properties": {
           "id": {
             "anyOf": [

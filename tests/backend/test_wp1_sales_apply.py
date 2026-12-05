@@ -4,7 +4,7 @@ TODAY = "2099-01-05"
 END = "2099-03-05"
 
 
-def _offer(c, plan, lines=None, title="Website relaunch"):
+def _offer(c, plan, lines=None, title="Website relaunch", finalize=True):
     cid = c.post("/api/customers", json={"name": "Acme Demo"}).json()["id"]
     body = {
         "customer_id": cid,
@@ -14,7 +14,11 @@ def _offer(c, plan, lines=None, title="Website relaunch"):
     }
     r = c.post("/api/offers", json=body)
     assert r.status_code == 200, r.text
-    return r.json()
+    if not finalize:
+        return r.json()
+    f = c.post(f"/api/offers/{r.json()['id']}/finalize")  # accepting needs a numbered, sent offer
+    assert f.status_code == 200, f.text
+    return f.json()
 
 
 def _accept(c, offer):
@@ -137,10 +141,14 @@ def test_legacy_zero_hours_per_week_falls_back_to_total_hours(boss_client, app):
     assert ct["total_hours"] == 50 and ct.get("hours_per_week") is None
 
 
-def test_draft_without_number_gets_a_fallback_name(boss_client):
-    o = _offer(boss_client, {"start": TODAY, "end": END, "total_hours": 10}, title="  ")
+def test_a_draft_offer_cannot_be_accepted(boss_client):
+    o = _offer(boss_client, {"start": TODAY, "end": END, "total_hours": 10}, title="  ", finalize=False)
     assert not o.get("number")
-    assert _accept(boss_client, o).json()["project"]["name"] == "Offer draft"
+    r = _accept(boss_client, o)
+    assert r.status_code == 409 and r.json()["detail"] == "Finalize and send the offer first."
+    assert boss_client.get("/api/projects").json() == [] or all(
+        p["id"] == "internaladmin" for p in boss_client.get("/api/projects").json()
+    )
 
 
 def test_apply_both_directions_on_a_contract(boss_client):

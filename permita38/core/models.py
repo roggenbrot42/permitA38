@@ -189,6 +189,9 @@ class Document(Record):
     lines: list[Line] = []
     plan: Plan | None = None
     offer_id: str | None = None
+    po_number: str | None = None
+    po_date: str | None = None
+    po_attachment: str | None = None
     # set only by the document importer
     imported: bool | None = None
     original_number: str | None = None
@@ -206,6 +209,8 @@ class Template(Record):
     show_logo: bool = True
     intro_offer: str | None = None
     outro_offer: str | None = None
+    intro_order_confirmation: str | None = None
+    outro_order_confirmation: str | None = None
     intro_invoice: str | None = None
     outro_invoice: str | None = None
     closing: str | None = None
@@ -346,6 +351,8 @@ class Settings(BaseModel):
     offer_pattern: str = "AN-{year}-{n:04d}"
     invoice_reset: str = "yearly"  # never | yearly | monthly (see core/numbering.py)
     offer_reset: str = "yearly"
+    order_confirmation_pattern: str = "AB-{year}-{n:04d}"
+    order_confirmation_reset: str = "yearly"
     numbering_shared: bool = False  # invoices and offers share one sequence
     planning_min_rate: float = 0
     planning_default_win_probability: float = 100
@@ -435,7 +442,7 @@ class Timesheet(BaseModel):
 # Strict request models. They accept exactly what is sane; the lenient classes above describe responses
 # (a record stored by an older version or another device must never turn a *response* into an error).
 # ======================================================================================================
-DOC_STATUS = Literal["draft", "sent", "accepted", "rejected", "paid", "cancelled"]
+DOC_STATUS = Literal["draft", "final", "sent", "accepted", "rejected", "paid", "cancelled"]
 
 
 class CustomerIn(v.StrictRecord):
@@ -704,13 +711,29 @@ class PlanIn(v.CheckedBody):
         return self
 
 
+class ReopenIn(v.CheckedBody):
+    """Reason for taking a numbered invoice back to "final" (not sent yet)."""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class OrderIn(v.CheckedBody):
+    """The customer's purchase order (PO) recorded on an offer."""
+
+    model_config = ConfigDict(extra="forbid")
+    po_number: v.Short
+    po_date: v.ISODate
+    po_attachment: v.OptAttachment = None
+
+
 class DocumentIn(v.StrictRecord):
     """An offer or an invoice."""
 
     number: Annotated[str, StringConstraints(max_length=50)] | None = None
     customer_id: v.OptId = None
     project_id: v.OptProjectId = None
-    status: DOC_STATUS = "draft"
+    status: DOC_STATUS | None = None  # omitted on an update: the old status stays (a new document starts as draft)
     date: v.OptDate = None
     due_date: v.OptDate = None
     valid_until: v.OptDate = None
@@ -728,6 +751,9 @@ class DocumentIn(v.StrictRecord):
     lines: list[LineIn] = Field(default=[], max_length=v.MAX_LINES)
     plan: PlanIn | None = None
     offer_id: v.OptId = None
+    po_number: v.Short | None = None
+    po_date: v.OptDate = None
+    po_attachment: v.OptAttachment = None
 
     @model_validator(mode="after")
     def _period(self):
@@ -743,6 +769,8 @@ class TemplateIn(v.StrictRecord):
     show_logo: bool = True
     intro_offer: v.Note | None = None
     outro_offer: v.Note | None = None
+    intro_order_confirmation: v.Note | None = None
+    outro_order_confirmation: v.Note | None = None
     intro_invoice: v.Note | None = None
     outro_invoice: v.Note | None = None
     closing: v.Short | None = None
@@ -913,6 +941,8 @@ class SettingsIn(v.StrictRecord):
     offer_pattern: Annotated[str, StringConstraints(max_length=100)] = "AN-{year}-{n:04d}"
     invoice_reset: Literal["never", "yearly", "monthly"] = "yearly"
     offer_reset: Literal["never", "yearly", "monthly"] = "yearly"
+    order_confirmation_pattern: Annotated[str, StringConstraints(max_length=100)] = "AB-{year}-{n:04d}"
+    order_confirmation_reset: Literal["never", "yearly", "monthly"] = "yearly"
     numbering_shared: bool = False
     planning_min_rate: v.Rate = 0
     planning_default_win_probability: v.Percent = 100
@@ -939,7 +969,7 @@ class SettingsIn(v.StrictRecord):
             raise ValueError("is not a German federal state code")
         return value
 
-    @field_validator("invoice_pattern", "offer_pattern")
+    @field_validator("invoice_pattern", "offer_pattern", "order_confirmation_pattern")
     @classmethod
     def _numbering_pattern(cls, value: str) -> str:
         try:
@@ -1818,6 +1848,7 @@ RECORD_MODELS: dict[str, tuple[type[Record], type[BaseModel]]] = {
     "absences": (Absence, AbsenceIn),
     "offers": (Document, DocumentIn),
     "invoices": (Document, DocumentIn),
+    "order_confirmations": (Document, DocumentIn),
     "expenses": (Expense, ExpenseIn),
     "templates": (Template, TemplateIn),
 }

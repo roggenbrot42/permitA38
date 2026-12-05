@@ -30,7 +30,11 @@ def test_mark_paid_sets_paid_date(make_page, live_server, api):
     page, _ = make_page(token=api.http.headers["Authorization"].split()[1])
     page.goto(live_server.url + f"/#/doc/invoices/{inv['id']}")
     page.wait_for_selector("#d_totals")
-    page.select_option("select[data-change=docStatus]", "paid")
+    page.click("[data-a=docMarkSent]")  # finalize gives "not sent"; the next step is "Mark as sent"
+    page.wait_for_selector("[data-a=docMarkPaid]")
+    page.click("[data-a=docMarkPaid]")
+    page.wait_for_selector("#f_paid_date")
+    page.click("#m-save")
     page.wait_for_timeout(800)
     rec = api.get(f"/invoices/{inv['id']}")
     assert rec["status"] == "paid"

@@ -42,8 +42,9 @@ def test_draft_is_marked_everywhere_until_finalized(browser, srv):
     pg.click("tr.click")
     pg.wait_for_selector("[data-a=docFinalize]")
     pg.click("[data-a=docFinalize]")
-    pg.wait_for_selector("[data-change=docStatus]")
-    assert pg.locator(".banner.info").count() == 0
+    pg.wait_for_selector("[data-a=docMarkSent]")
+    assert pg.locator("[data-change=docStatus]").count() == 0
+    assert "This is a draft" not in pg.inner_text("main")  # now the "not sent yet" banner (invoice status final)
     assert pg.inner_text("[data-a=docSave]") == "Save"
     ctx.close()
 
@@ -165,3 +166,19 @@ def test_draft_can_be_deleted_from_the_editor(browser, srv):
     pg.click("[data-a=docDelete]")
     pg.wait_for_function("() => location.hash === '#/sales/offers'")
     assert httpx.get(srv.base + "/api/offers", headers=h).json() == []
+
+
+def test_draft_banner_shows_next_number_and_link(browser, srv):
+    h = {"Authorization": "Bearer " + srv.token}
+    cust = httpx.post(srv.base + "/api/customers", headers=h, json={"name": "Demo GmbH"}).json()
+    expected = httpx.get(srv.base + "/api/numbering/preview?type=invoice", headers=h).json()["next"][0]
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.add_init_script(f"localStorage.setItem('permita38.token', '{srv.token}')")
+    pg = ctx.new_page()
+    pg.goto(srv.base + "/#/doc/invoices/new-" + cust["id"])
+    pg.wait_for_selector("#d_totals")
+    banner = pg.locator(".banner.info")
+    assert f"The next number is currently {expected}" in banner.inner_text()
+    banner.locator("a[href='#/numbering']").click()
+    pg.wait_for_function("() => location.hash === '#/numbering'")
+    ctx.close()

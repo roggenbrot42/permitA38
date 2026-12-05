@@ -19,7 +19,15 @@ from pydantic import ValidationError
 from permita38.core import calc, documents, money
 from permita38.core import validation as v
 from permita38.core.models import RECORD_MODELS, scenario_project_refs
-from permita38.core.numbering import Pattern, PatternError, normalize_text, parse_pattern, period_key
+from permita38.core.numbering import (
+    Pattern,
+    PatternError,
+    SeriesEntry,
+    normalize_text,
+    parse_pattern,
+    period_key,
+    series_bounds,
+)
 from permita38.core.repository import Repository
 from permita38.core.repository import schema as _schema
 from permita38.core.repository.dialect import ROW_LOCAL_KINDS
@@ -236,7 +244,9 @@ def rule_ref_project_customer(ctx: Ctx) -> Iterable[Finding]:
 
 # ---------------------------------------------------------------------------------------------- 4. numbering
 _DOC_COLLS = ("invoices", "offers")
-_FINAL_INVOICE = ("sent", "paid", "cancelled")
+_NUMBERED_COLLS = (*_DOC_COLLS, "order_confirmations")  # order confirmations always have their own counter
+_FINAL_INVOICE = ("final", "sent", "paid", "cancelled")
+_FINAL_ORDER_CONFIRMATION = ("final", "sent", "cancelled")
 
 
 def _day(value: Any) -> date | None:
@@ -249,7 +259,8 @@ def _day(value: Any) -> date | None:
 
 
 def _scopes(ctx: Ctx) -> dict[str, tuple[str, ...]]:
-    return {"shared": _DOC_COLLS} if ctx.settings.get("numbering_shared") else {c: (c,) for c in _DOC_COLLS}
+    base = {"shared": _DOC_COLLS} if ctx.settings.get("numbering_shared") else {c: (c,) for c in _DOC_COLLS}
+    return {**base, "order_confirmations": ("order_confirmations",)}
 
 
 def _numbered(ctx: Ctx, colls: Sequence[str]) -> list[tuple[str, dict]]:
@@ -282,7 +293,7 @@ def rule_numbering_duplicates(ctx: Ctx) -> Iterable[Finding]:
 
 
 def rule_numbering_state(ctx: Ctx) -> Iterable[Finding]:
-    for coll in _DOC_COLLS:
+    for coll in _NUMBERED_COLLS:
         for d in ctx.rows(coll):
             has_number = _filled(d.get("number"))
             if d.get("status") == "draft" and has_number:
@@ -298,13 +309,29 @@ def rule_numbering_state(ctx: Ctx) -> Iterable[Finding]:
                     "number",
                     "a finalized invoice has no number",
                 )
+            if coll == "order_confirmations" and d.get("status") in _FINAL_ORDER_CONFIRMATION and not has_number:
+                yield Finding(
+                    "numbering.final_without_number",
+                    ERROR,
+                    coll,
+                    d.get("id"),
+                    "number",
+                    "a finalized order confirmation has no number",
+                )
 
 
 def _patterns(ctx: Ctx) -> dict[str, tuple[Pattern, str]] | None:
     out = {}
-    for coll, key in (("invoices", "invoice"), ("offers", "offer")):
+    defaults = {"order_confirmation": ("AB-{year}-{n:04d}", "yearly")}  # settings of the migration may be absent
+    for coll, key in (("invoices", "invoice"), ("offers", "offer"), ("order_confirmations", "order_confirmation")):
+        pat, reset = defaults.get(key, (None, None))
         try:
-            out[coll] = (parse_pattern(ctx.settings[f"{key}_pattern"], strict=False), ctx.settings[f"{key}_reset"])
+            out[coll] = (
+                parse_pattern(
+                    ctx.settings.get(f"{key}_pattern", pat) if pat else ctx.settings[f"{key}_pattern"], strict=False
+                ),
+                ctx.settings.get(f"{key}_reset", reset) if reset else ctx.settings[f"{key}_reset"],
+            )
         except (PatternError, KeyError):
             return None
     return out
@@ -324,6 +351,64 @@ def _sequence_numbers(ctx: Ctx) -> dict[tuple[str, str], list[int]] | None:
             if day is not None and n and pattern.date_consistent(d["number"], day):
                 out.setdefault((group, period_key(reset, day)), []).append(n)
     return out
+
+
+def rule_numbering_date_order(ctx: Ctx) -> Iterable[Finding]:
+    """Invoice numbers and dates rise together (docs/specs/alpha9-fixes.md N, R3): one finding per invoice that lies
+    outside the date bounds of its number series. Needs only the invoice pattern."""
+    try:
+        pattern = parse_pattern(ctx.settings["invoice_pattern"], strict=False)
+    except (PatternError, KeyError):
+        return
+    series: dict[str, list[SeriesEntry]] = {}
+    for d in ctx.rows("invoices"):
+        number, day = d.get("number"), _day(d.get("date"))
+        if not isinstance(number, str) or day is None:
+            continue
+        n, key = pattern.match(number), pattern.series_key(number)
+        if n and key is not None and pattern.date_consistent(number, day):
+            series.setdefault(key, []).append((n, day, number, d.get("id")))
+    for _key, entries in sorted(series.items()):
+        for n, day, number, rid in sorted(entries, key=lambda e: (e[0], e[1], e[2])):
+            lower, upper = series_bounds(entries, n, rid)
+            parts = []
+            if lower is not None and day < lower[1]:
+                parts.append(f"before {lower[2]} ({lower[1].isoformat()})")
+            if upper is not None and day > upper[1]:
+                parts.append(f"after {upper[2]} ({upper[1].isoformat()})")
+            if parts:
+                yield Finding(
+                    "numbering.date_order",
+                    WARNING,
+                    "invoices",
+                    rid,
+                    "date",
+                    f"{number} is dated {day.isoformat()}, {' and '.join(parts)}",
+                )
+
+
+def _today() -> date:
+    return date.today()
+
+
+def rule_state_final_past_period(ctx: Ctx) -> Iterable[Finding]:
+    """A finalized, not yet sent invoice outlives its VAT month (calendar month; docs/specs/alpha9-fixes.md G)."""
+    today = _today()
+    month_start = today.replace(day=1)
+    for d in ctx.rows("invoices"):
+        day = _day(d.get("date"))
+        if d.get("status") != "final" or day is None or day >= month_start:
+            continue
+        past_year = day.year < today.year
+        suffix = " (past the year end)" if past_year else ""
+        yield Finding(
+            "invoice.final_past_period",
+            WARNING,
+            "invoices",
+            d.get("id"),
+            "status",
+            f"invoice {d.get('number') or '?'} dated {day.isoformat()} is still not sent{suffix}",
+        )
 
 
 def rule_numbering_sequence_behind(ctx: Ctx) -> Iterable[Finding]:
@@ -643,26 +728,28 @@ def rule_state_timer(ctx: Ctx) -> Iterable[Finding]:
 
 
 # ---------------------------------------------------------------------------------------------- 7. files
-_ATTACHMENT_FIELDS = {
-    "expenses": "attachment",
-    "incoming_offers": "attachment",
-    "receipt_scans": "attachment",
-    "document_scans": "attachment",
-    "offers": "original_pdf",
-    "invoices": "original_pdf",
+_ATTACHMENT_FIELDS: dict[str, tuple[str, ...]] = {
+    "expenses": ("attachment",),
+    "incoming_offers": ("attachment",),
+    "receipt_scans": ("attachment",),
+    "document_scans": ("attachment",),
+    "offers": ("original_pdf", "po_attachment"),
+    "invoices": ("original_pdf",),
+    "order_confirmations": ("original_pdf", "po_attachment"),
 }
 
 
 def rule_file_missing(ctx: Ctx) -> Iterable[Finding]:
-    for coll, col in _ATTACHMENT_FIELDS.items():
+    for coll, cols in _ATTACHMENT_FIELDS.items():
         for rec in ctx.rows(coll):
-            name = rec.get(col)
-            if _filled(name) and isinstance(name, str) and ctx.store.attachment_path(name) is None:
-                yield Finding("file.missing", ERROR, coll, rec.get("id"), col, "the file does not exist")
+            for col in cols:
+                name = rec.get(col)
+                if _filled(name) and isinstance(name, str) and ctx.store.attachment_path(name) is None:
+                    yield Finding("file.missing", ERROR, coll, rec.get("id"), col, "the file does not exist")
 
 
 def rule_file_orphan(ctx: Ctx) -> Iterable[Finding]:
-    used = {r.get(col) for coll, col in _ATTACHMENT_FIELDS.items() for r in ctx.rows(coll)}
+    used = {r.get(col) for coll, cols in _ATTACHMENT_FIELDS.items() for col in cols for r in ctx.rows(coll)}
     used.add(ctx.settings.get("logo"))  # the letterhead logo is an attachment named by the settings
     for name in ctx.store.list_attachments():
         if name not in used:
@@ -685,6 +772,8 @@ RULES: list[Callable[[Ctx], Iterable[Finding]]] = [
     rule_numbering_state,
     rule_numbering_sequence_behind,
     rule_numbering_gap,
+    rule_numbering_date_order,
+    rule_state_final_past_period,
     rule_money_line_amount,
     rule_money_expense_itemised,
     rule_money_not_finite,

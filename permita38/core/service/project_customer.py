@@ -3,7 +3,7 @@
 from permita38.core.errors import ServiceError
 
 #: collections (besides trips, which have their own service) that carry both ``customer_id`` and ``project_id``
-PROJECT_CUSTOMER_COLLECTIONS = frozenset({"offers", "invoices", "contracts"})
+PROJECT_CUSTOMER_COLLECTIONS = frozenset({"offers", "order_confirmations", "invoices", "contracts"})
 
 
 def check_project_customer(store, data: dict, old: dict | None) -> None:

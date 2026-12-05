@@ -60,7 +60,7 @@ def restore_findings(findings: Iterable[Any]) -> list[Any]:
     return [f for f in findings if f.code != "ref.dangling" or (f.collection, f.field) in guarded]
 
 
-NUMBERED = ("invoices", "offers")
+NUMBERED = ("invoices", "offers", "order_confirmations")
 
 _FILE_RE = re.compile(r"^[0-9a-z]{6,32}\.json$")
 
@@ -159,7 +159,7 @@ def _check_numbers(repo: Repository, old: Path) -> None:
 def _referenced_projects(repo: Repository, old: Path) -> set[str]:
     """Ids of the projects referenced by an offer, contract or invoice, in the stored data and the folder."""
     found: set[str] = set()
-    for coll in ("offers", "contracts", "invoices"):
+    for coll in ("offers", "order_confirmations", "contracts", "invoices"):
         found.update(r["project_id"] for r in repo.list(coll) if r.get("project_id"))
         folder = old / coll
         if not folder.is_dir():

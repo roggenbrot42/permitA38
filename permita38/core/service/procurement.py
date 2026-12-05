@@ -934,7 +934,7 @@ class ProcurementService:
         totals: dict[str, Decimal] = defaultdict(lambda: ZERO)
         total = ZERO
         for inv in self.store.list("invoices"):
-            if inv.get("status") in ("draft", "cancelled"):
+            if inv.get("status") in ("draft", "final", "cancelled"):
                 continue
             if not accrual and inv.get("status") != "paid":
                 continue

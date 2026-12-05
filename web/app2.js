@@ -114,16 +114,21 @@ PAGES.customer = async id => {
 };
 function docTable(rows) {
   if (!rows.length) return '<div class="empty">Nothing here yet.</div>';
-  return `<table><tr><th>No.</th><th>Type</th><th>Customer</th><th>Date</th><th class="num">Total</th><th>Status</th></tr>${rows.sort((a, b) => (b[1].date || '') < (a[1].date || '') ? -1 : 1).map(([coll, d]) => `<tr class="click" data-href="#/doc/${coll}/${d.id}"><td><b>${d.number ? esc(d.number) : '<span class="muted">No number yet</span>'}</b>${d.imported ? ' <span class="pill">imported</span>' : ''}<div class="small muted">${esc(d.title || '')}</div></td><td>${coll === 'offers' ? 'Offer' : 'Invoice'}</td><td>${esc(nameOf('customers', d.customer_id))}</td><td>${fmtDate(d.date)}</td><td class="num">${eur(docTotal(d))}</td><td>${statusPill(coll, d)}</td></tr>`).join('')}</table>`;
+  const withPo = rows.some(([coll]) => coll === 'order_confirmations'), TYPE = { offers: 'Offer', invoices: 'Invoice', order_confirmations: 'Order confirmation' };
+  return `<table><tr><th>No.</th><th>Type</th><th>Customer</th><th>Date</th>${withPo ? '<th>PO number</th>' : ''}<th class="num">Total</th><th>Status</th></tr>${rows.sort((a, b) => (b[1].date || '') < (a[1].date || '') ? -1 : 1).map(([coll, d]) => `<tr class="click${coll !== 'offers' && d.status === 'cancelled' ? ' cancelled-row' : ''}" data-href="#/doc/${coll}/${d.id}"><td><b>${d.number ? esc(d.number) : '<span class="muted">No number yet</span>'}</b>${d.imported ? ' <span class="pill">imported</span>' : ''}<div class="small muted">${esc(d.title || '')}</div></td><td>${TYPE[coll]}</td><td>${esc(nameOf('customers', d.customer_id))}</td><td>${fmtDate(d.date)}</td>${withPo ? `<td>${esc(d.po_number || '')}</td>` : ''}<td class="num">${eur(docTotal(d))}</td><td>${statusPill(coll, d)}</td></tr>`).join('')}</table>`;
 }
 function statusPill(coll, d) {
   const late = coll === 'invoices' && d.status === 'sent' && d.due_date && d.due_date < todayISO();
-  const cls = late ? 'bad' : { paid: 'good', accepted: 'good', sent: 'blue', rejected: 'bad', cancelled: 'bad', draft: 'warn' }[d.status] || '';
-  return `<span class="pill ${cls}">${late ? 'overdue' : esc(d.status)}</span>`;
+  const cls = late ? 'bad' : { paid: 'good', accepted: 'good', sent: 'blue', rejected: 'bad', cancelled: 'bad', draft: 'warn', final: 'warn' }[d.status] || '';
+  return `<span class="pill ${cls}">${late ? 'overdue' : d.status === 'final' ? 'not sent' : esc(d.status)}</span>`;
 }
 
 /* ================= PROJECTS ================= */
 const COLORS = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#4b5563'];
+function invoiceProjectBtn(p, r) {
+  const customer = (p.kind || (p.customer_id ? 'customer' : 'internal')) !== 'internal';
+  return customer && r.unbilled_revenue > 0 && can('invoices', 'write') ? ` <button class="sm" data-a="invoiceProject" data-id="${p.id}">Invoice</button>` : '';
+}
 PAGES.projects = async () => {
   await loadAll(['projects', 'customers', 'tasks']);
   const rep = await api('GET', 'project-report');
@@ -133,7 +138,7 @@ PAGES.projects = async () => {
     const r = rep[p.id] || {}, pct = p.budget_hours ? Math.min(100, r.hours / p.budget_hours * 100) : 0;
     return `<tr class="click" data-href="#/project/${p.id}"><td><span class="dot" style="background:${esc(p.color || '#888')}"></span><b>${esc(p.name)}</b>${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? ' <span class="pill">internal</span>' : ''}</td><td>${esc(nameOf('customers', p.customer_id))}</td><td class="num">${hm(r.hours || 0)}</td>
     <td style="min-width:110px">${p.budget_hours ? `<div class="bar ${pct > 100 ? '' : ''}"><div style="width:${pct}%;${r.hours > p.budget_hours ? 'background:var(--bad)' : ''}"></div></div><span class="small muted">${num(r.hours, 0)} / ${p.budget_hours} h</span>` : '<span class="muted small">–</span>'}</td>
-    <td class="num">${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? '' : eur(r.revenue)}</td><td class="num">${r.unbilled_revenue ? eur(r.unbilled_revenue) : ''}</td><td class="num ${r.margin < 0 ? 'free-bad' : ''}">${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? '' : eur(r.margin)}</td></tr>`;
+    <td class="num">${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? '' : eur(r.revenue)}</td><td class="num">${r.unbilled_revenue ? eur(r.unbilled_revenue) : ''}${invoiceProjectBtn(p, r)}</td><td class="num ${r.margin < 0 ? 'free-bad' : ''}">${(p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? '' : eur(r.margin)}</td></tr>`;
   }).join('')}</table>` : '<div class="empty">No projects yet. Create one to start tracking time.</div>'}</div>`;
 };
 A.editProject = el => {
@@ -160,12 +165,13 @@ PAGES.project = async id => {
   const p = S.d.projects.find(x => x.id === id); if (!p) return '<div class="card">Not found.</div>';
   const r = (await api('GET', 'project-report'))[id] || {}, tasks = S.d.tasks.filter(t => t.project_id === id);
   const contracts = can('contracts') ? S.d.contracts : [];
+  await loadClosing();
   const mine = contracts.filter(c => c.project_id === id).sort((a, b) => a.start < b.start ? -1 : 1);
   const others = p.customer_id && (p.kind || 'customer') !== 'internal' ? contracts.filter(c => c.customer_id === p.customer_id && !c.project_id).length : 0;
   const writeC = can('contracts', 'write');
   const th = t => S.d.entries.filter(e => e.task_id === t.id).reduce((a, e) => a + e.minutes, 0) / 60;
   const ex = S.d.expenses.filter(e => e.project_id === id);
-  return `<div class="head"><div><a href="#/projects" class="small">← Projects</a><h1><span class="dot" style="background:${esc(p.color || '#888')}"></span>${esc(p.name)}</h1><div class="muted">${esc(nameOf('customers', p.customer_id) || ((p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? 'Internal project' : ''))}</div></div><span>${can('planning') ? `<button data-a="allocations" data-project="${esc(id)}">Allocations</button> ` : ''}<button data-a="editProject" data-id="${id}">Edit</button></span></div>
+  return `<div class="head"><div><a href="#/projects" class="small">← Projects</a><h1><span class="dot" style="background:${esc(p.color || '#888')}"></span>${esc(p.name)}</h1><div class="muted">${esc(nameOf('customers', p.customer_id) || ((p.kind || (p.customer_id ? 'customer' : 'internal')) === 'internal' ? 'Internal project' : ''))}</div></div><span>${can('planning') ? `<button data-a="allocations" data-project="${esc(id)}">Allocations</button> ` : ''}${invoiceProjectBtn(p, r).trim()} <button data-a="editProject" data-id="${id}">Edit</button></span></div>
   <div class="grid g4"><div class="card kpi"><div class="l">Hours</div><div class="v">${hm(r.hours || 0)}</div></div><div class="card kpi"><div class="l">Revenue (at rates)</div><div class="v">${eur(r.revenue)}</div></div><div class="card kpi"><div class="l">Costs</div><div class="v">${eur((r.cost || 0) + (r.expenses || 0))}</div><span class="small muted">team ${eur(r.cost)} · expenses ${eur(r.expenses)}</span></div><div class="card kpi ${r.margin < 0 ? 'bad' : 'good'}"><div class="l">Margin</div><div class="v">${eur(r.margin)}</div></div></div>
   ${can('contracts') ? `<div class="card"><div class="row" style="align-items:center"><h2 style="margin:0">Contracts</h2><div class="right auto">${writeC ? `<button class="primary" data-a="editContract" data-proj="${esc(id)}">+ New contract</button>` : ''}</div></div>
   ${mine.length ? `<table><tr><th>Contract</th><th>Period</th><th class="num">Hours</th><th class="num">Rate</th><th>Status</th></tr>${mine.map(c => `<tr data-id="${c.id}"${writeC ? ' class="click" data-a="editContract"' : ''}><td><b>${esc(c.title)}</b></td><td class="nowrap">${contractPeriod(c)}</td><td class="num">${contractHours(c)}</td><td class="num">${c.rate ? eur(c.rate) : ''}</td><td>${contractPill(c)}</td></tr>`).join('')}</table>` : '<div class="empty">No contracts for this project yet.</div>'}
@@ -211,15 +217,31 @@ A.editTask = el => {
 };
 
 /* ================= OFFERS & INVOICES ================= */
+/** "Not sent" invoices whose VAT month (calendar month) or year has ended (docs/specs/alpha9-fixes.md G). Warns only. */
+const finalPastPeriod = (d, today = todayISO()) => d.status === 'final' && !!d.date && d.date < today.slice(0, 7) + '-01';
+const finalPastYear = (d, today = todayISO()) => finalPastPeriod(d, today) && d.date.slice(0, 4) < today.slice(0, 4);
+function finalPastText(n, m) {
+  return `${n} finalized ${n === 1 ? 'invoice' : 'invoices'} not sent although their VAT month has ended. Mark them as sent or cancel them before your VAT return.`
+    + (m ? ` ${m} of them ${m === 1 ? 'is' : 'are'} from an earlier year: resolve them before the year-end closing.` : '');
+}
+function finalPastBanner() {
+  if (!can('invoices')) return '';
+  const late = (S.d.invoices || []).filter(i => finalPastPeriod(i)), n = late.length;
+  if (!n) return '';
+  const m = late.filter(i => finalPastYear(i)).length;
+  return `<div class="banner ${m ? 'bad' : 'warn'}" data-banner="final-past-period"><a href="#/sales/invoices">${esc(finalPastText(n, m))}</a></div>`;
+}
+
 PAGES.sales = async (tab = 'invoices') => {
-  await loadAll(['offers', 'invoices', 'customers', 'projects', 'entries']);
+  await loadAll(['offers', 'order_confirmations', 'invoices', 'customers', 'projects', 'entries']);
   await DS.load();   // document scan: the scans that wait for a check (docscan.js)
   const rep = await api('GET', 'project-report'), unbilled = Object.values(rep).reduce((a, r) => a + r.unbilled_revenue, 0);
-  const rows = S.d[tab].map(d => [tab, d]);
+  const rows = (S.d[tab] || []).map(d => [tab, d]);
   const sum = (f) => S.d.invoices.filter(f).reduce((a, i) => a + docTotal(i), 0);
-  return `<div class="head"><div><h1>Offers & Invoices</h1><div class="muted">Offer → accepted → project → invoice.</div></div><div class="row tight" style="flex:none">${DS.uploadButton()}<button data-a="newDoc" data-coll="offers">+ Offer</button><button class="primary" data-a="newDoc" data-coll="invoices">+ Invoice</button></div></div>
+  return `<div class="head"><div><h1>Offers & Invoices</h1><div class="muted">Offer → order → confirmation → contract → invoice.</div></div><div class="row tight" style="flex:none">${DS.uploadButton()}<button data-a="newDoc" data-coll="offers">+ Offer</button><button class="primary" data-a="newDoc" data-coll="invoices">+ Invoice</button></div></div>
   ${DS.pageTop()}${DS.flaggedSection()}<div class="grid g3"><div class="card kpi warn"><div class="l">Unbilled work</div><div class="v">${eur(unbilled)}</div><a data-a="billTime" class="small">Invoice tracked time →</a></div><div class="card kpi"><div class="l">Outstanding</div><div class="v">${eur(sum(i => i.status === 'sent'))}</div></div><div class="card kpi bad"><div class="l">Overdue</div><div class="v">${eur(sum(i => i.status === 'sent' && i.due_date && i.due_date < todayISO()))}</div></div></div>
-  <div class="tabs"><a href="#/sales/invoices" class="${tab === 'invoices' ? 'on' : ''}">Invoices</a><a href="#/sales/offers" class="${tab === 'offers' ? 'on' : ''}">Offers</a></div><div class="card">${docTable(rows)}</div>`;
+  ${finalPastBanner()}
+  <div class="tabs"><a href="#/sales/invoices" class="${tab === 'invoices' ? 'on' : ''}">Invoices</a><a href="#/sales/offers" class="${tab === 'offers' ? 'on' : ''}">Offers</a>${can('offers') ? `<a href="#/sales/order_confirmations" class="${tab === 'order_confirmations' ? 'on' : ''}">Order confirmations</a>` : ''}</div><div class="card">${docTable(rows)}</div>`;
 };
 A.newDoc = el => { location.hash = `#/doc/${el.dataset.coll}/new${el.dataset.cust ? '-' + el.dataset.cust : ''}`; };
 A.billTime = el => {
@@ -231,10 +253,21 @@ A.billTime = el => {
   });
 };
 
+/* Step buttons of an invoice / order confirmation (spec W): Back, Next (primary), Cancel; a button without a step is not shown. */
+function stepButtons(coll, d) {
+  const isInv = coll === 'invoices', st = d.status, b = [];
+  if (isInv && isBoss() && ['sent', 'cancelled'].includes(st)) b.push('<button data-a="docReopen">← Back to not sent…</button>');
+  if (isInv && st === 'paid') b.push('<button data-a="docMarkUnpaid">← Mark unpaid</button>');
+  if (!isInv && st === 'cancelled') b.push('<button data-a="docUndoCancel">← Undo cancel</button>');
+  if (st === 'final') b.push('<button class="primary" data-a="docMarkSent">Mark as sent</button>');
+  if (isInv && st === 'sent') b.push('<button class="primary" data-a="docMarkPaid">Mark as paid</button>');
+  if (['final', 'sent'].includes(st)) b.push('<button class="danger" data-a="docCancel">Cancel</button>');
+  return b.join('');
+}
 let DOC = null;
 PAGES.doc = async (coll, id) => {
-  await loadAll(['customers', 'projects', 'users', 'offers', 'invoices']);
-  const s = S.settings, isInv = coll === 'invoices';
+  await loadAll(['customers', 'projects', 'users', 'offers', 'invoices', 'order_confirmations', 'contracts']);
+  const s = S.settings, isInv = coll === 'invoices', isOc = coll === 'order_confirmations', isOffer = coll === 'offers', kindName = isInv ? 'invoice' : isOc ? 'order confirmation' : 'offer';
   const route = coll + '/' + id;
   if (id.startsWith('new')) {
     if (!DOC || DOC.__route !== route) {   // keep the in-progress draft across re-renders (add/delete line)
@@ -243,24 +276,41 @@ PAGES.doc = async (coll, id) => {
     }
   } else if (!DOC || DOC.id !== id || DOC.coll !== coll) {
     const rec = (S.d[coll] || []).find(x => x.id === id);
-    if (!rec) { DOC = null; return `<div class="card"><h2>Not found</h2><p class="muted">This ${isInv ? 'invoice' : 'offer'} does not exist (any more).</p><a href="#/sales/${isInv ? 'invoices' : 'offers'}">← Back to ${isInv ? 'invoices' : 'offers'}</a></div>`; }
+    if (!rec) { DOC = null; return `<div class="card"><h2>Not found</h2><p class="muted">This ${kindName} does not exist (any more).</p><a href="#/sales/${coll}">← Back to ${kindName}s</a></div>`; }
     DOC = { coll, ...rec, lines: rec.lines || [] };
   }
-  const d = DOC, locked = d.number && d.status !== 'draft', isNew = !d.id;
+  const d = DOC, isFinal = d.status === 'final', locked = d.number && d.status !== 'draft' && !isFinal;
+  let nextNoHTML = '';
+  if (isOffer && d.id && d.number) await loadClosing();
+  if (d.status === 'draft' && !d.number && can('settings', 'write') && scopeOf('settings') === 'all') {
+    try { const pv = await api('GET', 'numbering/preview?type=' + (isInv ? 'invoice' : isOc ? 'order_confirmation' : 'offer')); if (pv?.next?.[0]) nextNoHTML = ` The next number is currently <b>${esc(pv.next[0])}</b> (<a href="#/numbering">change numbering</a>).`; } catch (e) { /* keep the plain banner */ }
+  }
   const opt = (arr, cur) => arr.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const klein = s.kleinunternehmer;
-  const statuses = isInv ? [['sent', 'Sent'], ['paid', 'Paid'], ['cancelled', 'Cancelled']] : [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']];
+  const statuses = [['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected']];   // offers only: invoices and order confirmations use step buttons
   const plan = d.plan || {};
-  return `<div class="head"><div><a href="#/sales/${coll}" class="small">← ${isInv ? 'Invoices' : 'Offers'}</a><h1>${isInv ? 'Invoice' : 'Offer'} ${esc(d.number || '')} ${d.id ? statusPill(coll, d) : '<span class="pill warn">draft – not saved yet</span>'}</h1></div>
+  const contract = isOffer && d.id ? (S.d.contracts || []).find(c => c.offer_id === d.id) : null;
+  const canPo = isOffer && d.id && d.number && ['sent', 'accepted'].includes(d.status);
+  const liveOc = isOffer && d.id ? (S.d.order_confirmations || []).find(o => o.offer_id === d.id && o.status !== 'cancelled') : null;
+  const hasProject = isOffer && d.id && (S.d.projects || []).some(p => p.offer_id === d.id);
+  const canAccept = isOffer && d.id && d.number && (d.status === 'sent' || (d.status === 'accepted' && !contract && !hasProject && (!d.project_id || (d.plan && d.plan.start)))) && (can('contracts') || d.status !== 'accepted');
+  const heading = isInv ? 'Invoice' : isOc ? 'Order confirmation' : 'Offer';
+  return `<div class="head"><div><a href="#/sales/${coll}" class="small">← ${isInv ? 'Invoices' : isOc ? 'Order confirmations' : 'Offers'}</a><h1>${heading} ${esc(d.number || '')} ${d.id ? statusPill(coll, d) : '<span class="pill warn">draft – not saved yet</span>'}</h1></div>
     <div class="row tight" style="flex:none">${d.id ? `<button data-a="docPdf">Preview PDF</button>` : ''}<button class="${d.number ? '' : 'primary'}" data-a="docSave">${d.status === 'draft' ? 'Save draft' : 'Save'}</button>
-    ${d.id && !d.number ? `<button class="primary" data-a="docFinalize">Finalize & number</button>` : ''}${d.id && !d.number ? `<button class="danger" data-a="docDelete">Delete draft</button>` : ''}${d.id && d.number ? `<select style="width:auto" data-change="docStatus"><option value="">Set status…</option>${opt(statuses, '')}</select>` : ''}
-    ${d.id && !isInv && d.number && d.status !== 'accepted' ? `<button data-a="docAccept">✓ Accepted → create project</button>` : ''}${d.id && !isInv ? `<button data-a="docToInvoice">→ Invoice</button>` : ''}</div></div>
-  ${d.status === 'draft' && !d.number ? `<div class="banner info">This is a <b>draft</b>: it has no number yet, is not counted in revenue or planning, and the PDF is marked as a draft. It gets its ${isInv ? 'invoice' : 'offer'} number when you press <b>Finalize &amp; number</b>.</div>` : ''}
+    ${d.id && d.number && (isInv || isOc) ? stepButtons(coll, d) : ''}
+    ${d.id && !d.number ? `<button class="primary" data-a="docFinalize">Finalize & number</button>` : ''}${d.id && !d.number ? `<button class="danger" data-a="docDelete">Delete draft</button>` : ''}${d.id && d.number && isOffer ? `<select style="width:auto" data-change="docStatus"><option value="">Set status…</option>${opt(statuses, '')}</select>` : ''}
+    ${canPo ? `<button data-a="docRecordPo">${d.po_number ? 'Change order (PO)…' : 'Record order (PO)…'}</button>` : ''}${isOffer && d.po_number && !liveOc ? `<button data-a="docToOc">→ Order confirmation</button>` : ''}
+    ${canAccept ? `<button data-a="docAccept">Create contract &amp; project</button>` : ''}${d.id && isOffer ? `<button data-a="docToInvoice">→ Invoice</button>` : ''}</div></div>
+  ${isOffer && d.id && d.number ? progressStrip(d, contract) : ''}
+  ${d.po_number ? `<div class="small" data-po-line>Customer order <b>${esc(d.po_number)}</b>${d.po_date ? ' of ' + esc(fmtDate(d.po_date)) : ''}${d.po_attachment && can('attachments') ? ` · <a href="${api.url('attachments/' + encodeURIComponent(d.po_attachment))}" target="_blank" rel="noopener">View the order file</a>` : ''}</div>` : ''}
+  ${d.status === 'draft' && !d.number ? `<div class="banner info">This is a <b>draft</b>: it has no number yet, is not counted in revenue or planning, and the PDF is marked as a draft. It gets its ${kindName} number when you press <b>Finalize &amp; number</b>.${nextNoHTML}</div>` : ''}
+  ${(isInv || isOc) && isFinal ? `<div class="banner info">Finalized as ${esc(d.number)}, not sent yet. You can still change it. Press Mark as sent once you have sent it.</div>` : ''}
+  ${isInv && isFinal && finalPastPeriod(d) ? `<div class="banner ${finalPastYear(d) ? 'bad' : 'warn'}">${esc(finalPastText(1, finalPastYear(d) ? 1 : 0))}</div>` : ''}
   ${locked ? '<div class="banner">This document has a number and was probably sent. Changing it now changes the PDF – only edit for corrections.</div>' : ''}
   <div class="card"><div class="grid g3"><div class="field"><label>Customer</label><select id="d_cust">${opt([['', '— choose —'], ...S.d.customers.map(c => [c.id, c.name])], d.customer_id)}</select></div>
     <div class="field"><label>Project</label><select id="d_proj">${opt(projectOptions(true, d.customer_id || '', d.project_id, true), d.project_id || '')}</select></div><div class="field"><label>Title / subject</label><input id="d_title" value="${esc(d.title || '')}"></div>
     <div class="field"><label>Date</label><input type="date" id="d_date" value="${esc(d.date || '')}"></div>
-    ${isInv ? `<div class="field"><label>Due date</label><input type="date" id="d_due" value="${esc(d.due_date || '')}"></div><div class="field"><label>Paid on</label><input type="date" id="d_paid" value="${esc(d.paid_date || '')}"></div>` : `<div class="field"><label>Valid until</label><input type="date" id="d_valid" value="${esc(d.valid_until || '')}"></div>`}
+    ${isOc ? '' : isInv ? `<div class="field"><label>Due date</label><input type="date" id="d_due" value="${esc(d.due_date || '')}"></div><div class="field"><label>Paid on</label><input type="date" id="d_paid" value="${esc(d.paid_date || '')}"></div>` : `<div class="field"><label>Valid until</label><input type="date" id="d_valid" value="${esc(d.valid_until || '')}"></div>`}
     <div class="field"><label>Service period from</label><input type="date" id="d_sf" value="${esc(d.service_from || '')}"></div><div class="field"><label>to</label><input type="date" id="d_st" value="${esc(d.service_to || '')}"></div>
     <div class="field"><label>Your reference / PO number</label><input id="d_ref" value="${esc(d.reference || '')}"></div>
     <div class="field"><label>Template</label><select id="d_tpl">${opt(S.templates.map(t => [t.id, t.name]), d.template_id)}</select></div>
@@ -272,7 +322,7 @@ PAGES.doc = async (coll, id) => {
     <div class="right" id="d_totals" style="margin-top:12px"></div></div>
   <div class="card"><div class="grid g2"><div class="field"><label>Intro text (empty = from template)</label><textarea id="d_intro" rows="4">${esc(d.intro || '')}</textarea></div><div class="field"><label>Closing text (empty = from template)</label><textarea id="d_outro" rows="4">${esc(d.outro || '')}</textarea></div></div>
     <div class="field"><label>Internal notes (not printed)</label><textarea id="d_notes" rows="2">${esc(d.notes || '')}</textarea></div></div>
-  ${isInv ? '' : `<div class="card"><h2>Planning (optional)</h2><div class="muted small" style="margin-bottom:8px">When should this work happen? Enter hours per week or total hours, not both; without hours, the offer's hour lines are booked on acceptance. While the offer is open, it shows up in the planning Overview as possible work; once accepted it becomes a contract.</div><div class="row"><div><label>Start</label><input type="date" id="p_s" value="${esc(plan.start || '')}"></div><div><label>End</label><input type="date" id="p_e" value="${esc(plan.end || '')}"></div><div><label>Hours per week</label><input type="number" min="0" step="any" id="p_hpw" value="${esc(plan.hours_per_week ?? '')}"></div><div><label>or total hours</label><input type="number" min="0" step="any" id="p_tot" value="${esc(plan.total_hours ?? '')}"></div></div></div>`}`;
+  ${isInv || isOc ? '' : `<div class="card"><h2>Planning (optional)</h2><div class="muted small" style="margin-bottom:8px">When should this work happen? Enter hours per week or total hours, not both; without hours, the offer's hour lines are booked on acceptance. While the offer is open, it shows up in the planning Overview as possible work; once accepted it becomes a contract.</div><div class="row"><div><label>Start</label><input type="date" id="p_s" value="${esc(plan.start || '')}"></div><div><label>End</label><input type="date" id="p_e" value="${esc(plan.end || '')}"></div><div><label>Hours per week</label><input type="number" min="0" step="any" id="p_hpw" value="${esc(plan.hours_per_week ?? '')}"></div><div><label>or total hours</label><input type="number" min="0" step="any" id="p_tot" value="${esc(plan.total_hours ?? '')}"></div></div></div>`}`;
 };
 // Hourly rate for a new document: project > customer > your default (the same order the time entries use).
 const AUTO_PRICED = new WeakSet();   // lines whose price was set by us, not typed by hand
@@ -310,7 +360,7 @@ function syncDoc() {
   if (!DOC || !$('#d_cust')) return;
   const g = i => $('#' + i)?.value, d = DOC;
   Object.assign(d, { customer_id: g('d_cust'), project_id: g('d_proj') || null, title: g('d_title'), date: g('d_date'), service_from: g('d_sf') || null, service_to: g('d_st') || null, reference: g('d_ref'), template_id: g('d_tpl'), language: g('d_lang'), intro: g('d_intro'), outro: g('d_outro'), notes: g('d_notes') });
-  if (d.coll === 'invoices') Object.assign(d, { due_date: g('d_due') || null, paid_date: g('d_paid') || null }); else Object.assign(d, { valid_until: g('d_valid') || null, plan: g('p_s') && g('p_e') ? { start: g('p_s'), end: g('p_e'), hours_per_week: +g('p_hpw') > 0 ? +g('p_hpw') : null, total_hours: +g('p_hpw') > 0 ? null : +g('p_tot') > 0 ? +g('p_tot') : null } : null });
+  if (d.coll === 'invoices') Object.assign(d, { due_date: g('d_due') || null, paid_date: g('d_paid') || null }); else if (d.coll === 'order_confirmations') { /* no due date, validity or plan */ } else Object.assign(d, { valid_until: g('d_valid') || null, plan: g('p_s') && g('p_e') ? { start: g('p_s'), end: g('p_e'), hours_per_week: +g('p_hpw') > 0 ? +g('p_hpw') : null, total_hours: +g('p_hpw') > 0 ? null : +g('p_tot') > 0 ? +g('p_tot') : null } : null });
   if ($('#d_vat')) d.vat_rate = +g('d_vat');
   document.querySelectorAll('[data-l]').forEach(inp => { const l = d.lines[+inp.dataset.l], k = inp.dataset.k; l[k] = ['qty', 'price', 'vat'].includes(k) ? (inp.value === '' ? (k === 'vat' ? null : 0) : parseFloat(inp.value)) : inp.value; });
 }
@@ -343,7 +393,24 @@ async function persistDoc() {
   await loadAll([coll]); return r;
 }
 A.docSave = async () => { const wasNew = !DOC.id; const r = await persistDoc(); toast('Saved'); if (wasNew) location.hash = `#/doc/${DOC.coll}/${r.id}`; else render(); };
-A.docFinalize = async () => { await persistDoc(); const r = await api('POST', `${DOC.coll}/${DOC.id}/finalize`); DOC = { coll: DOC.coll, ...stripWarnings({ ...r }) }; toast('Finalized as ' + r.number); await loadAll([DOC.coll]); location.hash = `#/doc/${DOC.coll}/${r.id}`; render(); };
+A.docFinalize = async () => {
+  await persistDoc();
+  const url = `${DOC.coll}/${DOC.id}/finalize`;
+  let r;
+  try { r = await api('POST', url); }
+  catch (e) {
+    // numbering.date_order, side "before": the draft is dated before an issued invoice; offer to move the date to suggested_date.
+    // Side "after" or missing fields: the error toast with the message. Only the structured body fields are read, never the message.
+    const d = e.data;
+    const ok = e.status === 409 && d?.code === 'numbering.date_order' && d.side === 'before' && d.bound_number && d.bound_date && d.suggested_date;
+    if (!ok) throw e;
+    const nd = d.suggested_date;
+    if (!confirm(`The invoice date is before the last issued invoice (${d.bound_number}, ${d.bound_date}). Set the date to ${nd} and finalize?`)) return;
+    const inp = $('#d_date'); if (inp) inp.value = nd; else DOC.date = nd;
+    await persistDoc();
+    r = await api('POST', url);
+  }
+ DOC = { coll: DOC.coll, ...stripWarnings({ ...r }) }; toast(r.status === 'final' ? `Finalized as ${r.number} – not sent yet` : 'Finalized as ' + r.number); await loadAll([DOC.coll]); location.hash = `#/doc/${DOC.coll}/${r.id}`; render(); };
 A.docDelete = async () => {
   if (!window.confirm('Delete this draft? This cannot be undone.')) return;
   const coll = DOC.coll;
@@ -352,6 +419,43 @@ A.docDelete = async () => {
   location.hash = `#/sales/${coll}`;
 };
 A.docPdf = async () => { await persistDoc(); window.open(api.url(`${DOC.coll}/${DOC.id}/pdf`), '_blank'); };
+A.docMarkSent = async () => { syncDoc(); DOC.status = 'sent'; await persistDoc(); toast('Marked as sent'); render(); };
+A.docReopen = async () => {
+  const reason = (window.prompt('Only if this invoice never left your hands. Reason (kept in the numbering history):') || '').trim();
+  if (!reason) return;
+  const r = await api('POST', `invoices/${DOC.id}/reopen`, { reason });
+  DOC = { coll: 'invoices', ...stripWarnings({ ...r }) };
+  await loadAll(['invoices']); toast('Back to not sent'); render();
+};
+A.invoiceProject = async el => {
+  const inv = await api('POST', 'invoices/from-time', { project_id: el.dataset.id });   // errors show as a toast through guard()
+  await loadAll(['invoices', 'entries']); location.hash = '#/doc/invoices/' + inv.id;
+};
+A.docMarkPaid = async () => {
+  syncDoc();
+  openForm({
+    title: 'Mark as paid', saveLabel: 'Mark as paid', vals: { paid_date: DOC.paid_date || todayISO() },
+    fields: [{ k: 'paid_date', l: 'Paid on', t: 'date' }],
+    save: async v => {
+      if (!v.paid_date) throw new Error('Paid on is required');
+      DOC.status = 'paid'; DOC.paid_date = v.paid_date;
+      const pd = $('#d_paid'); if (pd) pd.value = v.paid_date;   // persistDoc() re-reads the form
+      await persistDoc(); toast('Marked as paid'); render();
+    }
+  });
+};
+A.docMarkUnpaid = async () => {
+  if (!confirm('Mark invoice ' + DOC.number + ' as unpaid? The payment date is cleared.')) return;
+  syncDoc(); DOC.status = 'sent'; DOC.paid_date = null;
+  const pd = $('#d_paid'); if (pd) pd.value = '';
+  await persistDoc(); toast('Marked as unpaid'); render();
+};
+A.docCancel = async () => {
+  const inv = DOC.coll === 'invoices';
+  if (!confirm(inv ? `Cancel invoice ${DOC.number}? It keeps its number; the PDF is stamped STORNIERT.` : `Cancel order confirmation ${DOC.number}? It keeps its number.`)) return;
+  syncDoc(); DOC.status = 'cancelled'; await persistDoc(); toast('Cancelled'); render();
+};
+A.docUndoCancel = async () => { syncDoc(); DOC.status = 'sent'; await persistDoc(); toast('Cancel undone'); render(); };
 A.docStatus = async el => {
   if (!el.value) return;
   syncDoc(); DOC.status = el.value;
@@ -360,6 +464,66 @@ A.docStatus = async el => {
 };
 A.docAccept = async () => { await persistDoc(); const r = await api('POST', `offers/${DOC.id}/accept`); await loadAll(['offers', 'projects', 'contracts']); DOC = null; toast('Accepted – project' + (r.contract ? ' and contract' : '') + ' created'); location.hash = '#/project/' + r.project.id; };
 A.docToInvoice = async () => { await persistDoc(); const r = await api('POST', `offers/${DOC.id}/to-invoice`); DOC = null; await loadAll(['invoices']); location.hash = '#/doc/invoices/' + r.id; };
+/* progress strip of a numbered offer: Offer, PO, Order confirmation, Contract, Invoices, Paid, Fulfilled */
+function progressStrip(d, contract) {
+  const ocs = (S.d.order_confirmations || []).filter(o => o.offer_id === d.id && o.status === 'sent');
+  const cl = contract ? S.closing?.[contract.id] : null;   // GET contracts/closing: the same attribution as "Ready to close"
+  const fulfilled = contract?.status === 'done';   // closing lists confirmed contracts only; a fulfilled one was invoiced and paid
+  const invoiced = fulfilled || (!!cl && Number(cl.invoiced) > 0), allPaid = fulfilled || (invoiced && cl.all_paid === true);
+  const projHref = contract?.project_id ? '#/project/' + contract.project_id : '';
+  const steps = [
+    ['offer', 'Offer', true, ''],
+    ['po', 'PO', !!d.po_number, d.po_attachment && can('attachments') ? api.url('attachments/' + encodeURIComponent(d.po_attachment)) : ''],
+    ['oc', 'Order confirmation', ocs.length > 0, ocs.length ? '#/doc/order_confirmations/' + ocs[0].id : ''],
+    ['contract', 'Contract', !!contract, projHref],
+    ['invoices', 'Invoices', invoiced, invoiced ? '#/sales/invoices' : ''],
+    ['paid', 'Paid', allPaid, allPaid ? '#/sales/invoices' : ''],
+    ['fulfilled', 'Fulfilled', contract?.status === 'done', projHref]];
+  const cur = steps.findIndex(x => !x[2]);
+  return `<div class="progress-strip" data-progress>${steps.map(([k, l, done, link], i) => {
+    const cls = `step ${done ? 'done' : ''} ${i === cur ? 'current' : ''}`, txt = `${done ? '✓ ' : ''}${esc(l)}`;
+    return `<span class="${cls}" data-step="${k}" ${done ? 'data-done="1"' : ''}>${done && link ? `<a href="${esc(link)}"${k === 'po' ? ' target="_blank" rel="noopener"' : ''}>${txt}</a>` : txt}</span>`;
+  }).join('<span class="arrow" aria-hidden="true">→</span>')}</div>`;
+}
+const PO_ACCEPT = 'application/pdf,image/png,image/jpeg';
+A.docRecordPo = async () => {
+  await persistDoc();
+  const o = DOC, canFile = can('attachments', 'write'), st = { att: o.po_attachment || null, gen: 0, typed: new Set() };
+  openForm({
+    title: 'Record the customer’s order (PO)', saveLabel: 'Record order', vals: { po_number: o.po_number || '', po_date: o.po_date || todayISO() },
+    fields: [{ k: 'po_number', l: 'PO number' }, { k: 'po_date', l: 'PO date', t: 'date' }],
+    extra: `${canFile ? `<div class="field"><label for="po_file">Order file (PDF / photo, optional)</label><input type="file" id="po_file" accept="${PO_ACCEPT}">` : ''}${canFile && o.po_attachment ? `<div class="small"><a href="${api.url('attachments/' + encodeURIComponent(o.po_attachment))}" target="_blank" rel="noopener">Current file</a></div>` : ''}${canFile ? '</div>' : ''}<div id="po_notes" class="small" aria-live="polite"></div>`,
+    note: '<p class="muted small">Choose the file first: the number and date are read from it and filled in for you to check.</p>',
+    save: async v => {
+      if (!v.po_number || !v.po_date) throw new Error('PO number and date are required');
+      const body = { po_number: v.po_number, po_date: v.po_date }; if (st.att) body.po_attachment = st.att;
+      await api('POST', `offers/${o.id}/order`, body);
+      await loadAll(['offers']); DOC = null; toast('Order recorded'); render();
+    }
+  });
+  ['po_number', 'po_date'].forEach(k => $('#f_' + k)?.addEventListener('input', () => { st.typed.add(k); $('#po_hint_' + k)?.remove(); }));
+  $('#po_file')?.addEventListener('change', guard(async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    const gen = ++st.gen, box = $('#po_notes'); box.textContent = 'Reading the file…';
+    const up = await api.upload(f); if (gen !== st.gen) return;
+    st.att = up.name;
+    let r; try { r = await api('POST', `offers/${o.id}/order/read`, { po_attachment: up.name }); } catch (e) { box.textContent = 'The file could not be read; please type the values.'; return; }
+    if (gen !== st.gen || !$('#po_notes')) return;
+    // never overwrite what the user typed: a field is filled only while it is untouched and empty (or still holds the default)
+    ['po_number', 'po_date'].forEach(k => {
+      const el = $('#f_' + k), dflt = k === 'po_date' && !o.po_date ? todayISO() : (o[k] || '');
+      if (!el || !r[k] || st.typed.has(k) || (el.value && el.value !== dflt)) return;
+      el.value = r[k]; $('#po_hint_' + k)?.remove();
+      el.insertAdjacentHTML('afterend', `<div class="small muted" id="po_hint_${k}" data-detected="${k}">detected – please check</div>`);
+    });
+    const warnTotal = r.total_matches === false, warnCust = r.customer_matches === false;
+    const lines = (r.notes || []).map(n => [n, (warnTotal && /total|differ/i.test(n)) || (warnCust && /customer|company/i.test(n))]);
+    if (warnTotal && !lines.some(l => l[1] && /total|differ/i.test(l[0]))) lines.push(['The total differs from the offer.', true]);
+    if (warnCust && !lines.some(l => l[1] && /customer|company/i.test(l[0]))) lines.push(['The customer on the order does not match the offer.', true]);
+    box.innerHTML = lines.map(([n, w]) => `<div class="po-note${w ? ' warn' : ''}" ${w ? 'data-warn' : ''}>${esc(n)}</div>`).join('');
+  }));
+};
+A.docToOc = async () => { await persistDoc(); const r = await api('POST', `offers/${DOC.id}/to-order-confirmation`); DOC = null; await loadAll(['order_confirmations']); toast('Order confirmation draft created'); location.hash = '#/doc/order_confirmations/' + r.id; };
 A.billTimeInto = () => A.billTime({ dataset: { cust: DOC.customer_id } });
 
 /* ================= EXPENSES ================= */
@@ -775,6 +939,7 @@ function taxBurdenCards(f, year, cur, s) {
 PAGES.money = async (year) => {
   // the API accepts 2000..2100 only: clamp a typed or stale route instead of showing a validation error
   year = Math.min(2100, Math.max(2000, Math.trunc(+year) || new Date().getFullYear()));
+  if (can('invoices')) await loadAll(['invoices']);
   const f = await api('GET', 'finance?year=' + year), s = S.settings, m = new Date().getMonth(), cur = year === new Date().getFullYear() ? f.months[m] : null;
   const T = f.totals, ta = f.tax_actual, tp = f.tax_projected;
   const red = !!f.redacted, th = v => v == null ? '–' : eur(v);   // non-boss: business figures only; null take-home = "–"
@@ -786,6 +951,7 @@ PAGES.money = async (year) => {
   return `<div class="head"><div><h1>Money & Taxes</h1><div class="muted">${esc(typeName)}${f.kleinunternehmer ? ' · Kleinunternehmer' : ''} · ${s.accounting === 'accrual' ? 'by invoice date' : 'by payment date (EÜR)'}</div></div>
     <div class="row tight" style="flex:none;align-items:center"><button data-a="goto" data-to="money/${year - 1}" ${year <= 2000 ? 'disabled' : ''}>←</button><b>${year}</b><button data-a="goto" data-to="money/${year + 1}" ${year >= 2100 ? 'disabled' : ''}>→</button></div></div>
   ${f.warnings.map(w => `<div class="banner">⚠ ${esc(w)}</div>`).join('')}
+  ${finalPastBanner()}
   ${!red && year === new Date().getFullYear() && !f.extrapolated ? '<div class="banner" id="not-extrapolated">Not yet extrapolated. The full-year estimate starts after 60 days of the year; until then the figures cover only the profit booked so far.</div>' : ''}
   ${cur ? (red ? `<div class="card" style="border-color:var(--accent)"><h2>Set aside for ${MN[m]} (so far)</h2><div class="grid g4"><div><div class="muted small">Profit this month</div><div style="font-size:22px;font-weight:700">${eur(cur.profit)}</div></div><div><div class="muted small">VAT to pay</div><div style="font-size:22px;font-weight:700">${eur(cur.vat_set_aside)}</div></div></div></div>` : `<div class="card" style="border-color:var(--accent)"><h2>Set aside for ${MN[m]} (so far)</h2><div class="grid g4"><div><div class="muted small">Profit this month</div><div style="font-size:22px;font-weight:700">${eur(cur.profit)}</div></div><div><div class="muted small">Tax reserve (${num(f.effective_rate * 100, 1)} %)</div><div style="font-size:22px;font-weight:700">${eur(cur.tax_set_aside)}</div></div><div><div class="muted small">VAT to pay</div><div style="font-size:22px;font-weight:700">${eur(cur.vat_set_aside)}</div></div><div><div class="muted small">Social insurance</div><div style="font-size:22px;font-weight:700">${eur(cur.social)}</div></div></div>
     <div style="margin-top:10px">→ You can take home about <b class="${cur.take_home != null && cur.take_home >= 0 ? 'free-good' : 'free-bad'}" style="font-size:20px">${th(cur.take_home)}</b> this month.</div></div>`) : ''}
@@ -827,16 +993,77 @@ A.editUser = el => {
 };
 
 /* ================= SETTINGS ================= */
+const LOGO_W = 900, LOGO_H = 360, LOGO_ERROR = 'This image cannot be used as a logo. Choose a PNG, SVG or JPEG file.';
+let logoPng = null, logoBlobUrl = null;   // the converted file chosen but not saved yet, and its preview URL
+/* An SVG without width/height but with a viewBox rasterises at an unreliable size: give it the viewBox size first.
+   The SVG is only ever drawn through <img> (never inserted into the DOM). */
+async function logoSvgBlob(file) {
+  const doc = new DOMParser().parseFromString(await file.text(), 'image/svg+xml');
+  const root = doc.documentElement;
+  if (doc.getElementsByTagName('parsererror').length || !root || root.localName !== 'svg') throw new Error('svg');
+  const missing = a => { const v = (root.getAttribute(a) || '').trim(); return !v || v.endsWith('%'); };
+  if (missing('width') || missing('height')) {
+    const vb = (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    if (vb.length === 4 && vb.every(Number.isFinite) && vb[2] > 0 && vb[3] > 0) { root.setAttribute('width', String(vb[2])); root.setAttribute('height', String(vb[3])); }
+  }
+  return new Blob([new XMLSerializer().serializeToString(doc)], { type: 'image/svg+xml' });
+}
+/* Normalise the chosen logo into an 8-bit RGBA PNG (transparency kept) that fits 900x360 px (about 500 dpi at 45x18 mm). */
+async function logoAsPng(file) {
+  let bmp, url;
+  try {
+    let src, w, h, fill = false;
+    if (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name || '')) {
+      url = URL.createObjectURL(await logoSvgBlob(file));
+      const img = new Image(); img.src = url; await img.decode();
+      src = img; fill = true;
+      w = img.naturalWidth || LOGO_W; h = img.naturalHeight || LOGO_H;
+      if (!img.naturalWidth || !img.naturalHeight) { w = LOGO_W; h = LOGO_H; }
+    } else {
+      bmp = await createImageBitmap(file); src = bmp; w = bmp.width; h = bmp.height;
+    }
+    const k = Math.min(fill ? Infinity : 1, LOGO_W / w, LOGO_H / h);
+    const cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+    const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+    cv.getContext('2d').drawImage(src, 0, 0, cw, ch);
+    const blob = await new Promise(res => cv.toBlob(res, 'image/png'));
+    if (!blob) throw new Error('encode');
+    return new File([blob], 'logo.png', { type: 'image/png' });
+  } catch (e) { throw new Error(LOGO_ERROR); } finally { if (bmp && bmp.close) bmp.close(); if (url) URL.revokeObjectURL(url); }
+}
+let logoSeq = 0, logoRemoved = false;   // choice counter (late conversions are dropped); Remove pressed but not saved yet
+function logoReset() { ++logoSeq; logoRemoved = false; if (logoBlobUrl) URL.revokeObjectURL(logoBlobUrl); logoBlobUrl = null; logoPng = null; }
+/* Restore the logo card to its stored state: stored logo (or none), default note, no pending conversion. */
+function logoShowStored() {
+  const box = $('#logo_box'), note = $('#logo_note'), cur = S.settings && S.settings.logo;
+  if (box) {
+    box.textContent = '';
+    if (cur && !logoRemoved) { const img = document.createElement('img'); img.id = 'logo_preview'; img.alt = 'Current logo'; img.src = api.url('attachments/' + encodeURIComponent(cur)); box.appendChild(img); }
+    box.hidden = !box.firstChild;
+  }
+  if (logoBlobUrl) URL.revokeObjectURL(logoBlobUrl);   // the <img> above no longer uses it
+  logoBlobUrl = null; logoPng = null;
+  if (note) { note.className = 'small muted logo-note'; note.textContent = logoRemoved ? 'Logo will be removed – click Save to apply.' : cur ? 'A logo is set. Choose a new file to replace it.' : ''; }
+}
 PAGES.settings = async () => {
-  S.settings = await api('GET', 'settings'); await loadAll(['templates']);
+  const canNumbering = can('settings', 'write') && scopeOf('settings') === 'all';
+  const nextNo = type => canNumbering ? api('GET', 'numbering/status?type=' + type).catch(() => null) : Promise.resolve(null);
+  const [, numInv, numOff] = await Promise.all([(async () => { S.settings = await api('GET', 'settings'); await loadAll(['templates']); logoReset(); })(), nextNo('invoice'), nextNo('offer')]);
   const s = S.settings;
+  const numLine = (label, st) => `<p>${label}: <b>${esc(st?.next?.[0] ?? '—')}</b>${st?.pattern ? ` <span class="muted small">(pattern ${esc(st.pattern)})</span>` : ''}</p>`;
+  const numberingCard = canNumbering ? `<div class="card" id="card-numbering"><h2>Document numbering</h2>${numLine('Next invoice number', numInv)}${numLine('Next offer number', numOff)}
+    <p><a class="btn" href="#/numbering" id="numbering-link">Change numbering…</a></p><p class="muted small">Pattern, start number, reset (yearly/monthly) and the history of changes.</p></div>` : '';
   const f = (k, l, t = 'text', extra = '') => fieldHTML({ k, l, t, ...extra }, s);
   const tpls = S.d.templates || [];
   const hebesatz = ['gewerbe', 'gmbh'].includes(s.company_type);
   return `<div class="head"><div><h1>Business settings</h1><div class="muted">Your business, documents and data. Personal items (profile, tax profile, calendars, tokens) are under <a href="#/me">My settings</a>.</div></div><button class="primary" data-a="saveSettings">Save settings</button></div>
   <div class="grid g2"><div class="card" id="card-identity"><h2>Business identity</h2>${f('company_name', 'Business name')}${f('owner_name', 'Your name (signature)')}${f('street', 'Street & number')}<div class="row">${f('zip', 'ZIP')}${f('city', 'City')}</div><div class="row">${f('email', 'E-mail')}${f('phone', 'Phone')}</div>${f('website', 'Website')}<div class="row">${f('tax_number', 'Tax number (Steuernr.)')}${f('vat_id', 'VAT ID (USt-IdNr.)')}</div></div>
   <div class="card" id="card-bank"><h2>Bank and logo</h2>${f('bank_name', 'Bank')}<div class="row">${f('iban', 'IBAN')}${f('bic', 'BIC')}</div>
-    <div class="field"><label>Logo for documents (JPEG)</label><input type="file" id="logo_file" accept="image/jpeg">${s.logo ? '<div class="small muted">A logo is set. Choose a new file to replace it.</div>' : ''}</div></div></div>
+    <div class="field"><label for="logo_file">Logo for documents (PNG, SVG or JPEG)</label><input type="file" id="logo_file" data-change="logoChosen" accept="image/png,image/svg+xml,image/jpeg,image/webp,image/gif">
+      <div class="logo-preview logo-checker" id="logo_box" ${s.logo ? '' : 'hidden'}>${s.logo ? `<img id="logo_preview" alt="Current logo" src="${esc(api.url('attachments/' + encodeURIComponent(s.logo)))}">` : ''}</div>
+      <div class="small muted logo-note" id="logo_note">${s.logo ? 'A logo is set. Choose a new file to replace it.' : ''}</div>
+      ${s.logo && !/\.(png|jpe?g)$/i.test(s.logo) ? '<p class="small" id="logo_hint">The stored logo cannot be printed. Choose the file again; it is converted automatically.</p>' : ''}
+      ${s.logo ? '<button class="sm" data-a="removeLogo">Remove logo</button>' : ''}</div></div></div>
   <div class="card" id="card-tax"><h2>Business tax set-up</h2>
     ${fieldHTML({ k: 'company_type', l: 'Company type', t: 'select', o: [['freiberufler', 'Freiberufler (EÜR, no trade tax)'], ['gewerbe', 'Gewerbetreibender / Einzelunternehmen'], ['gmbh', 'UG / GmbH']] }, s).replace('<select ', '<select data-change="settingsCompanyType" ')}
     ${fieldHTML({ k: 'state', l: 'Federal state (public holidays)', t: 'select', o: Object.entries(S.states || {}) }, s)}
@@ -844,13 +1071,39 @@ PAGES.settings = async () => {
     <div class="row">${fieldHTML({ k: 'vat_rate', l: 'Default VAT %', t: 'select', o: [19, 7, 0] }, s)}<div id="hebesatz_wrap" ${hebesatz ? '' : 'hidden'}>${f('hebesatz', 'Gewerbesteuer Hebesatz %', 'number')}</div></div>
     ${fieldHTML({ k: 'accounting', l: 'Revenue counted…', t: 'select', o: [['eur', 'when paid (EÜR / Ist-Versteuerung)'], ['accrual', 'when invoiced (Soll)']] }, s)}
     <p class="small muted">Tax figures are planning estimates (Einkommensteuer tariff §32a, Soli, Gewerbesteuer incl. §35 credit). Always confirm with your Steuerberater.</p></div>
-  <div class="card" id="card-defaults"><h2>Documents and defaults</h2><div class="row">${f('default_rate', 'Default hourly rate €', 'number')}${f('payment_days', 'Payment term (days)', 'number')}${f('offer_valid_days', 'Offers valid (days)', 'number')}${fieldHTML({ k: 'default_template', l: 'Default template', t: 'select', o: S.templates.map(t => [t.id, t.name]) }, s)}</div><p class="small">Document numbers: <a href="#/numbering">Numbering</a> (patterns, next number, preview, history).</p>
+  <div class="card" id="card-defaults"><h2>Documents and defaults</h2><div class="row">${f('default_rate', 'Default hourly rate €', 'number')}${f('payment_days', 'Payment term (days)', 'number')}${f('offer_valid_days', 'Offers valid (days)', 'number')}${fieldHTML({ k: 'default_template', l: 'Default template', t: 'select', o: S.templates.map(t => [t.id, t.name]) }, s)}</div>
     <h3 style="margin-top:12px">Document templates</h3><div class="row" style="align-items:center"><div class="right auto"><button data-a="editTemplate">+ New template</button></div></div><table>${S.templates.map(t => `<tr><td><b>${esc(t.name)}</b> <span class="muted small">${esc(t.layout)} · ${esc(t.language)}</span></td><td><span class="dot" style="background:${esc(t.accent)}"></span></td><td class="right"><button class="sm" data-a="editTemplate" data-id="${t.id}">${tpls.find(x => x.id === t.id) ? 'Edit' : 'Copy & customise'}</button></td></tr>`).join('')}</table></div>
+  ${numberingCard}
   ${teamVisibilityCard()}
   <div class="card" id="card-data"><h2>Data & sync</h2><p>Data folder on this device:<br><code>${esc(S.data_dir || '')}</code></p><p class="muted small">Put this folder inside a Syncthing-shared folder and start permitA38 with <code>permita38 --data &lt;that folder&gt;</code> on each device. See the README for details.</p>
     ${can('settings', 'write') && scopeOf('settings') === 'all' ? `<h3 style="margin-top:12px">Data transfer</h3>
     <p class="small"><a href="#/dataexport">Data export and import</a>: a copy of all your data, or fill a new empty instance.</p>
     <p class="small"><a href="#/import">Import documents from another tool</a>: offers, invoices, customers and expenses.</p>` : ''}</div>`;
+};
+A.logoChosen = async el => {
+  const f = el.files[0], my = ++logoSeq;
+  logoShowStored();
+  if (!f) return;
+  try {
+    const png = await logoAsPng(f);
+    if (my !== logoSeq) return;   // a newer choice (or a re-render) started meanwhile
+    const box = $('#logo_box'), note = $('#logo_note');
+    if (!box || !note) return;    // the page was left
+    logoPng = png; logoRemoved = false; logoShowStored(); logoPng = png;
+    logoBlobUrl = URL.createObjectURL(png);
+    let img = $('#logo_preview'); if (!img) { img = document.createElement('img'); img.id = 'logo_preview'; img.alt = 'Current logo'; box.appendChild(img); }
+    img.src = logoBlobUrl; box.hidden = false; note.className = 'small muted logo-note'; note.textContent = 'Not saved yet – click Save to use this logo.';
+  } catch (e) {
+    if (my !== logoSeq) return;
+    el.value = ''; logoShowStored();
+    const note = $('#logo_note'); if (note) { note.className = 'small logo-note warn'; note.textContent = e.message; }
+  }
+};
+A.removeLogo = () => {
+  ++logoSeq; logoRemoved = true;
+  const fi = $('#logo_file'); if (fi) fi.value = '';
+  const hint = $('#logo_hint'); if (hint) hint.hidden = true;
+  logoShowStored();
 };
 A.settingsCompanyType = el => { const w = $('#hebesatz_wrap'); if (w) w.hidden = !['gewerbe', 'gmbh'].includes(el.value); };
 A.saveSettings = async () => {
@@ -863,7 +1116,11 @@ A.saveSettings = async () => {
   delete s.personal_tax;
   if ($('#f_tl_employee')) s.team_timeline_visibility = { employee: $('#f_tl_employee').value, accountant: $('#f_tl_accountant').value };
   const lf = $('#logo_file').files[0];
-  if (lf) s.logo = (await api.upload(lf)).name;
+  if (logoRemoved) s.logo = null;
+  else if (lf) {
+    if (!logoPng) { try { logoPng = await logoAsPng(lf); } catch (e) { return toast(e.message, true); } }
+    s.logo = (await api.upload(logoPng)).name;
+  }
   S.settings = await api('PUT', 'settings', s); delete S.settings.sanity_warnings; toast('Settings saved'); render();
 };
 A.editTemplate = el => {

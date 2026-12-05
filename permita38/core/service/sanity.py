@@ -13,7 +13,7 @@ from . import sanity_rules as rules
 log = logging.getLogger(__name__)
 
 #: collections that carry ``sanity_warnings`` in their save responses
-CHECKED = ("customers", "entries", "offers", "invoices", "expenses")
+CHECKED = ("customers", "entries", "offers", "order_confirmations", "invoices", "expenses")
 
 
 def _parse(value):
@@ -51,7 +51,7 @@ class SanityService:
                 rec, old=old, settings=self._settings(), others=self.store.list("expenses"), today=today
             )
             return found + ProcurementService(self.store).expense_warnings(rec)
-        if coll in ("offers", "invoices"):
+        if coll in ("offers", "order_confirmations", "invoices"):
             return rules.check_document(
                 coll,
                 rec,

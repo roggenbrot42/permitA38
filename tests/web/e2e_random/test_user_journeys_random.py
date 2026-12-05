@@ -98,6 +98,7 @@ class MDoc:
     status: str = "draft"
     id: str | None = None
     project_name: str | None = None
+    po_number: str | None = None
 
     def totals(self):
         net = Decimal(0)
@@ -139,7 +140,10 @@ class Model:
     absences: list[tuple[date, date]] = field(default_factory=list)
     contracts: int = 0
     allocs: list[tuple[str, float, str, str]] = field(default_factory=list)  # (project id, h/week, start, end)
-    counters: dict = field(default_factory=lambda: {"tag": 0, "name": 0, "offers": 0, "invoices": 0})
+    counters: dict = field(
+        default_factory=lambda: {"tag": 0, "name": 0, "offers": 0, "invoices": 0, "order_confirmations": 0}
+    )
+    ocs: list = field(default_factory=list)  # (number, status, po_number, offer id, id) of the order confirmations
 
     def absent_days(self) -> set[date]:
         out = set()
@@ -511,10 +515,16 @@ class Journey:
         self.m.counters[doc.kind] = n
         prefix = "AN" if doc.kind == "offers" else "RE"
         doc.number = f"{prefix}-{self.year}-{n:04d}"
-        doc.status = "sent"
+        # An invoice is finalized to "final" (pill "not sent"); an offer goes straight to "sent".
+        doc.status = "final" if doc.kind == "invoices" else "sent"
         self.click_render("[data-a=docFinalize]")
         h1 = norm(self.page.inner_text("main h1"))
-        assert doc.number in h1 and "sent" in h1, h1
+        if doc.kind == "invoices":
+            assert doc.number in h1 and h1.endswith("not sent"), h1
+            assert "not sent yet" in self.main_text()
+            assert self.page.locator("[data-a=docMarkSent]").count() == 1
+        else:
+            assert doc.number in h1 and h1.endswith("sent") and "not sent" not in h1, h1
         self.say(f"finalize {doc.kind[:-1]} {doc.number}")
 
     def a_finalize_offer(self):
@@ -532,6 +542,35 @@ class Journey:
             self.m.contracts += 1
         self.say(f"accept {doc.number} -> project {doc.title!r}, contract={doc.plan}")
         assert norm(self.page.inner_text("main h1")) == doc.title
+
+    def a_order_confirmation(self):
+        """A customer's PO on a sent offer (typed in the form, no file), then the confirmation: finalize, send."""
+        doc = self.rng.choice([d for d in self.m.docs if d.kind == "offers" and d.status == "sent"])
+        self._open_doc(doc)
+        po = f"PO-{self.m.counters['name']}-{self.rng.randint(100, 999)}"
+        self.m.counters["name"] += 1
+        self.page.click('[data-a="docRecordPo"]')
+        self.page.wait_for_selector("#f_po_number")
+        self.fill_form({"po_number": po, "po_date": self.today.isoformat()})
+        self.submit_modal()
+        doc.status, doc.po_number = "accepted", po
+        self.page.wait_for_selector("[data-po-line]")
+        assert po in self.page.inner_text("[data-po-line]")
+        self.page.wait_for_selector('[data-step="po"][data-done]')
+        self.click_render('[data-a="docToOc"]')
+        assert "/doc/order_confirmations/" in self.page.evaluate("() => location.hash")
+        oc_id = self.hash_id()
+        n = self.m.counters["order_confirmations"] + 1
+        self.m.counters["order_confirmations"] = n
+        number = f"AB-{self.year}-{n:04d}"
+        self.click_render('[data-a="docFinalize"]')
+        h1 = norm(self.page.inner_text("main h1"))
+        assert number in h1 and h1.endswith("not sent"), h1
+        self.click_render('[data-a="docMarkSent"]')
+        h1 = norm(self.page.inner_text("main h1"))
+        assert number in h1 and h1.endswith("sent") and "not sent" not in h1, h1
+        self.m.ocs.append((number, "sent", po, doc.id, oc_id))
+        self.say(f"PO {po} on {doc.number} -> order confirmation {number} sent")
 
     def a_invoice_from_time(self):
         cust = self.rng.choice(
@@ -570,15 +609,38 @@ class Journey:
     def a_finalize_invoice(self):
         self._finalize(self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "draft"]))
 
+    def a_mark_sent(self):
+        doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "final"])
+        self._open_doc(doc)
+        self.mark_old()
+        self.click_render("[data-a=docMarkSent]")
+        doc.status = "sent"
+        h1 = norm(self.page.inner_text("main h1"))
+        assert doc.number in h1 and h1.endswith("sent") and "not sent" not in h1, h1
+        assert self.page.locator("[data-a=docMarkSent]").count() == 0
+        self.say(f"mark {doc.number} as sent")
+
+    def a_reopen_invoice(self):
+        # The journey user is the boss: "Back to not sent..." asks for a reason with prompt().
+        doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "sent"])
+        self._open_doc(doc)
+        self.page.evaluate("() => { window.prompt = () => 'Never left my hands (fake demo reason)'; }")
+        self.click_render("[data-a=docReopen]")
+        doc.status = "final"
+        h1 = norm(self.page.inner_text("main h1"))
+        assert doc.number in h1 and h1.endswith("not sent"), h1
+        assert self.page.locator("[data-a=docMarkSent]").count() == 1
+        assert self.page.locator("[data-a=docReopen]").count() == 0
+        self.say(f"reopen {doc.number} back to not sent")
+
     def a_mark_paid(self):
         doc = self.rng.choice([d for d in self.m.docs if d.kind == "invoices" and d.status == "sent"])
         self._open_doc(doc)
-        # The user enters the "Paid on" date first: choosing "Paid" in the status menu alone leaves the date empty
-        # (see test_regressions.py::test_mark_paid_sets_paid_date).
-        self.page.fill("#d_paid", self.today.isoformat())
-        self.mark_old()
-        self.page.select_option("select[data-change=docStatus]", "paid")
-        self.wait_render()
+        # "Mark as paid" asks for the "Paid on" date (default today) and saves status and date together
+        self.page.click("[data-a=docMarkPaid]")
+        self.page.wait_for_selector("#f_paid_date")
+        self.page.fill("#f_paid_date", self.today.isoformat())
+        self.submit_modal()
         doc.status = "paid"
         self.say(f"mark {doc.number} paid")
         assert "paid" in norm(self.page.inner_text("main h1"))
@@ -754,6 +816,11 @@ class Journey:
                 if d.number:
                     pdf = api.http.get(f"/{kind}/{d.id}/pdf")
                     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF"), pdf.status_code
+        ocs = {d["number"]: d for d in api.get("/order_confirmations")}
+        assert set(ocs) == {o[0] for o in m.ocs}, (set(ocs), m.ocs)
+        for number, status, po, offer_id, oc_id in m.ocs:
+            rec = ocs[number]
+            assert (rec["status"], rec["po_number"], rec["offer_id"], rec["id"]) == (status, po, offer_id, oc_id), rec
         exps = {x["vendor"]: x for x in api.get("/expenses")}
         assert set(exps) == {e.vendor for e in m.expenses}
         for e in m.expenses:
@@ -806,13 +873,15 @@ class Journey:
         if any(d.kind == "offers" and d.status == "draft" for d in m.docs):
             acts.append(("finalize_offer", 4))
         if any(d.kind == "offers" and d.status == "sent" for d in m.docs):
-            acts.append(("accept_offer", 3))
+            acts += [("accept_offer", 3), ("order_confirmation", 2)]
         if m.unbilled():
             acts.append(("invoice_from_time", 5))
         if any(d.kind == "invoices" and d.status == "draft" for d in m.docs):
             acts.append(("finalize_invoice", 5))
+        if any(d.kind == "invoices" and d.status == "final" for d in m.docs):
+            acts.append(("mark_sent", 4))
         if any(d.kind == "invoices" and d.status == "sent" for d in m.docs):
-            acts.append(("mark_paid", 5))
+            acts += [("mark_paid", 5), ("reopen_invoice", 1)]
         return acts
 
     def step(self):
