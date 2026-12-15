@@ -630,9 +630,9 @@ function wzStep2() {
 }
 function wzStep3() {
   if (!WZ.review.length) return '<p data-testid="wz-review-empty">No record needs a decision. Continue.</p>';
-  const open = WZ.review.filter(it => (it.resolutions || []).length && !WZ.res[it.key]).length;
+  const open = WZ.review.filter(it => (it.resolutions || []).length && !WZ.res[it.key]).length, total = WZ.review.filter(it => (it.resolutions || []).length).length;
   return `<p class="muted">These records cannot be booked without your decision. Nothing is guessed: every row needs an answer before accounting can start.</p>
-    <p class="small" id="wz-open" data-testid="wz-open">${open ? `${open} of ${WZ.review.length} rows still need an answer.` : 'Every row has an answer.'}</p>
+    <p class="small" id="wz-open" data-testid="wz-open">${open ? `${open} of ${total} rows still need an answer.` : 'Every row has an answer.'}</p>
     <div class="table-wrap"><table><caption class="sr-only">Records that need a decision</caption><thead><tr><th>Record</th><th>What is the problem</th><th>Your answer</th></tr></thead><tbody>
     ${WZ.review.map((it, i) => {
       if (!(it.resolutions || []).length) {
@@ -663,13 +663,13 @@ function wzStep4() {
     }).join('')}</tbody></table></div>`;
 }
 function wzStep5() {
-  const p = WZ.p, open = WZ.review.filter(it => (it.resolutions || []).length && !WZ.res[it.key]).length, filed = WZ.periods.filter(x => (WZ.extr[wzKey(x)] || {}).mode === 'filed').length;
+  const p = WZ.p, asked = WZ.review.filter(it => (it.resolutions || []).length).length, open = WZ.review.filter(it => (it.resolutions || []).length && !WZ.res[it.key]).length, filed = WZ.periods.filter(x => (WZ.extr[wzKey(x)] || {}).mode === 'filed').length;
   const bal = p.income_basis === 'accrual' ? (wzBalances().rows || []).length : 0;
   return `<table data-testid="wz-summary"><tbody>
     <tr><td>Chart</td><td>${esc(p.chart.toUpperCase())}</td></tr><tr><td>Income basis</td><td>${esc(ACC_BASIS[p.income_basis])}</td></tr>
     <tr><td>VAT basis</td><td>${p.vat_basis === 'ist' ? 'Ist (when paid)' : 'Soll (when invoiced)'}</td></tr><tr><td>Frequency</td><td>${esc({ month: 'Monthly', quarter: 'Quarterly', none: 'None' }[p.frequency])}${p.dauerfrist ? ', with Dauerfrist' : ''}</td></tr>
     <tr><td>Small business</td><td>${p.small_business ? 'Yes' : 'No'}</td></tr><tr><td>Accounting start</td><td>${esc(fmtDate(p.start))}</td></tr>
-    <tr><td>Opening balances</td><td>${bal} line(s)</td></tr><tr><td>Review rows answered</td><td>${WZ.review.length - open} of ${WZ.review.length}</td></tr>
+    <tr><td>Opening balances</td><td>${bal} line(s)</td></tr><tr><td>Review rows answered</td><td>${asked - open} of ${asked}</td></tr>
     <tr><td>Returns filed outside the app</td><td>${filed} filed, ${WZ.periods.length - filed} none filed</td></tr></tbody></table>
     ${open ? `<div class="banner bad" role="alert" data-testid="wz-open-warning">${open} review row(s) have no answer yet; the server will refuse to start until they are answered.</div>` : ''}
     <p class="small muted">Setting up writes the opening entry, books every record from the start date on and locks the filed months. It can run only once.</p>`;

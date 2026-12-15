@@ -9,7 +9,7 @@ import pytest
 from permita38.core import models
 from permita38.core.errors import ServiceError
 from permita38.core.service.accounting_init import AccountingInitService
-from permita38.core.service.final_gate import final_invoices_between
+from permita38.core.service.final_gate import _performance_day, final_invoices_between
 from permita38.core.service.locks import LockService
 from permita38.core.service.records import RecordService
 from permita38.core.service.sales import SalesService
@@ -87,7 +87,33 @@ def test_vat_return_finalize_refuses_before_anything_happens(repo, locks):
     refused(lambda: svc.finalize(d["id"], USER), "inv001", label="2026-01")
     assert repo.list("period_locks") == [] and repo.get("vat_returns", d["id"])["status"] == "draft"
     cancel(repo, "inv001")
-    assert svc.finalize(d["id"], USER)["status"] == "final"
+    finalized = svc.finalize(d["id"], USER)
+    assert finalized["status"] == "final"
+
+
+# ------------------------------------------------------------------ performance date (Soll)
+@pytest.mark.parametrize("extra", [{}, {"tax_treatment": "eu_b2b_service"}])
+def test_final_invoice_with_only_service_from_blocks_the_performance_period_and_the_invoice_period(repo, locks, extra):
+    """Dated 2026-04-02, performed (service_from only) 2026-03-28: it belongs to March (Soll) and to April."""
+    svc = make_service(repo)
+    zm = ZmReportService(repo, today=lambda: TODAY, clock=lambda: 1_800_000_000)
+    invoice(repo, "inv001", "R-1", "2026-04-02", "final", service_from="2026-03-28", **extra)
+    march = svc.create_draft(2026, "month", 3)
+    refused(lambda: svc.finalize(march["id"], USER), "inv001", label="2026-01..2026-03")
+    q1 = zm.create_draft(2026, 1)
+    refused(lambda: zm.finalize(q1["id"], USER), "inv001", label="Q1 2026")
+    refused(lambda: locks.lock_up_to(2026, 3, "manual", "u1"), "inv001", label="2026-01..2026-03")
+    april = svc.create_draft(2026, "month", 4)
+    refused(lambda: svc.finalize(april["id"], USER), "inv001", label="2026-01..2026-04")
+    assert repo.list("period_locks") == []
+
+
+def test_a_malformed_service_date_falls_back_to_the_invoice_date():
+    day = date(2026, 4, 2)
+    assert _performance_day({"service_to": "not a date", "service_from": "2026-03-28"}, day) == day
+    assert _performance_day({"service_from": "2026-03-28"}, day) == date(2026, 3, 28)
+    assert _performance_day({"service_to": "2026-03-30", "service_from": "2026-03-28"}, day) == date(2026, 3, 30)
+    assert _performance_day({}, day) == day
 
 
 # ------------------------------------------------------------------ ZM
@@ -214,7 +240,7 @@ def test_the_later_of_service_to_and_service_date_decides(repo):
 
 def test_q4_work_invoiced_in_q1_blocks_the_q4_zm(repo):
     zm = ZmReportService(repo, today=lambda: TODAY, clock=lambda: 1_800_000_000)
-    invoice(repo, "inv001", "R-1", "2026-01-15", "final", service_date="2025-12-20")
+    invoice(repo, "inv001", "R-1", "2026-01-15", "final", service_from="2025-12-20")
     repo.save("fiscal_years", {**repo.find("fiscal_years", year=2026)[0], "id": "fy2025x", "year": 2025})
     d = zm.create_draft(2025, 4)
     refused(lambda: zm.finalize(d["id"], USER), "inv001", label="Q4 2025")

@@ -159,6 +159,8 @@ class ReviewApplier:
             item = by_key.get(key)
             if item is None:
                 raise ServiceError(422, f"Unknown review key {key}")
+            if not item.resolutions:
+                raise ServiceError(422, "This item needs no answer.")
             if ans.action not in item.resolutions:
                 raise ServiceError(422, f"{key}: the action must be one of {', '.join(item.resolutions)}")
             if ans.action == "date":
