@@ -308,12 +308,17 @@ def test_nothing_posts_before_initialisation(repo, sales):
     assert entries(repo) == []
 
 
-def test_invoice_before_the_start_does_not_post(repo, sales):
+def test_invoice_before_the_start_posts_only_an_opening_entry(repo, sales):
     init(repo, start="2026-04-01")
     before = send(sales, draft(repo, "2026-03-31", [line("100.00")])["id"])
-    assert entries(repo) == [] and before["issued"]["gross"] == 11900
+    assert before["issued"]["gross"] == 11900
+    got = entries(repo)
+    assert [e.event_key for e in got] == [f"open:2026:invoice:{before['id']}"]
+    assert not any(e.event_key.startswith("issue:") for e in got)
+    receivable = [ln for e in got for ln in e.lines if ln.role == "receivables"]
+    assert [cents(ln.amount) for ln in receivable] == [11900]
     send(sales, draft(repo, "2026-04-01", [line("100.00")])["id"])
-    assert len(entries(repo)) == 1
+    assert len(entries(repo)) == 2
 
 
 def test_refinalize_is_idempotent(repo, sales):

@@ -518,7 +518,11 @@ def test_init_succeeds_after_the_blocking_final_invoice_is_cancelled(repo, sales
     with pytest.raises(ServiceError) as err:
         AccountingInitService(repo).run(PARAMS, BOSS)
     assert err.value.status == 409
-    assert [r["id"] for r in err.value.body["final_invoices"]] == ["invfin01"]
+    fin = repo.get("invoices", "invfin01")
+    assert [(r["id"], r["number"], r["date"]) for r in err.value.body["final_invoices"]] == [
+        ("invfin01", fin["number"], "2025-11-10")
+    ]
+    assert fin["number"]
     assert ACCOUNTING_START_KEY not in repo.settings()
     repo.save("invoices", {**repo.get("invoices", "invfin01"), "status": "cancelled"})
     AccountingInitService(repo).run(PARAMS, BOSS)
