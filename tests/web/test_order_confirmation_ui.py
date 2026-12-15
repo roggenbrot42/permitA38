@@ -126,10 +126,8 @@ def test_order_confirmation_full_path(browser, srv, tmp_path):
     pg.click('button[data-a="docFinalize"]')
     pg.wait_for_selector('button[data-a="docMarkSent"]')
     pg.click('button[data-a="docMarkSent"]')
-    pg.wait_for_selector('button[data-a="docReopen"]')
+    pg.wait_for_selector('button[data-a="docMarkPaid"]')
     pg.click('button[data-a="docMarkPaid"]')
-    pg.wait_for_selector("#f_paid_date")
-    pg.click("#m-save")
     _wait_toast(pg, "Marked as paid")
 
     # the contract is ready to close on the project page and in Planning

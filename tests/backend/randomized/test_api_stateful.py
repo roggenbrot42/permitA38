@@ -8,6 +8,7 @@ Replay a failure: re-run with the printed `@reproduce_failure(...)` blob, or `py
 """
 
 import copy
+import re
 import shutil
 import tempfile
 import time
@@ -81,7 +82,7 @@ DEFAULTS = {
     "customers": {}, "tasks": {}, "absences": {"kind": "vacation"},
     "projects": {"status": "active"},
     "entries": {"billable": True}, "contracts": {"status": "confirmed", "user_ids": []},
-    "expenses": {"vat": 0.0, "deductible": 100.0},
+    "expenses": {"vat": Decimal(0), "deductible": 100.0},
     "templates": {"layout": "classic", "accent": "#1f4e79", "language": "de", "show_logo": True},
     "offers": {"status": "draft", "lines": []}, "invoices": {"status": "draft", "lines": []},
     "order_confirmations": {"status": "draft", "lines": []},
@@ -104,7 +105,58 @@ def settle_default_date(exp: dict, act: dict, days: set[str]) -> None:
         exp["date"] = act["date"]
 
 
+class Money(Decimal):
+    """A money value of the model. The API answers it as a decimal string; a request sends it as a JSON number or as
+    a decimal string (`as_str`), both of which the API must accept (spec decimal-money-api, rule 2)."""
+
+    as_str: bool = False
+
+    def __new__(cls, value, as_str: bool = False):
+        self = super().__new__(cls, value)
+        self.as_str = as_str
+        return self
+
+
+def M(value, as_str: bool = False) -> Money:
+    """A literal money value: ``M("60")``, ``M("90.5", True)``."""
+    return Money(Decimal(value), as_str)
+
+
+def money_st(cents):
+    """Money from a strategy of whole cents, sent as a number or as a string at random."""
+    return st.tuples(cents, st.booleans()).map(lambda t: Money(Decimal(t[0]).scaleb(-2), t[1]))
+
+
+def unit_price_st(thousandths):
+    """A unit price (line price, hourly rate) of up to three decimals, sent as a number or as a string at random."""
+    return st.tuples(thousandths, st.booleans()).map(lambda t: Money(Decimal(t[0]).scaleb(-3), t[1]))
+
+
+def wire(obj):
+    """The JSON body as it goes over the wire: a Money goes as a number or a string, a plain Decimal as a string."""
+    if isinstance(obj, Money) and not obj.as_str:
+        return float(obj)
+    if isinstance(obj, Decimal):
+        return format(obj, "f")
+    if isinstance(obj, dict):
+        return {k: wire(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [wire(v) for v in obj]
+    return obj
+
+
+MONEY_STR = re.compile(r"-?[0-9]+\.[0-9]{2,6}")
+
+
+def dec(act, path="") -> Decimal:
+    """The Decimal of a money string the API sent (and nothing else: a JSON number is a failure)."""
+    assert isinstance(act, str) and MONEY_STR.fullmatch(act), f"{path}: not a decimal money string: {act!r}"
+    return Decimal(act)
+
+
 def approx(a, b) -> bool:
+    """Tolerant comparison for hours and other non-money numbers; money is always compared exactly."""
+    assert not isinstance(a, Decimal) and not isinstance(b, Decimal), f"money reached approx(): {a!r} vs {b!r}"
     if isinstance(a, bool) or isinstance(b, bool):
         return a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
@@ -124,6 +176,8 @@ def subset_eq(exp, act, path="") -> None:
         assert isinstance(act, list) and len(exp) == len(act), f"{path}: {exp!r} != {act!r}"
         for i, (x, y) in enumerate(zip(exp, act)):
             subset_eq(x, y, f"{path}[{i}]")
+    elif isinstance(exp, Decimal):
+        assert dec(act, path) == exp, f"{path}: expected {format(exp, 'f')!r}, got {act!r}"
     else:
         assert approx(exp, act), f"{path}: expected {exp!r}, got {act!r}"
 
@@ -137,9 +191,14 @@ DATES = st.one_of(iso_days(), iso_days(), iso_days(), st.sampled_from([f"{YEAR -
 TEXT = st.text(alphabet=st.characters(blacklist_categories=("Cs", "Cc")), min_size=1, max_size=18).filter(
     lambda t: t.strip()
 )  # names must not be blank
-RATE = st.sampled_from([0, 25, 60, 80, 95, 130, 42.5])
-QTY = st.integers(1, 160).map(lambda n: n / 4)  # quarter units: products are exact to the cent
-PRICE = st.integers(0, 300).map(float)
+HOURS_BUDGET = st.sampled_from([0, 25, 60, 80, 95, 130, 42.5])  # hours, not money
+# hourly rates and line prices are unit prices: whole cents or up to three decimals (decimal-money-api rule 1)
+RATE = st.one_of(
+    money_st(st.sampled_from([0, 2500, 6000, 8000, 9500, 13000, 4250])),
+    unit_price_st(st.sampled_from([24999, 59995, 80125, 129995, 42505])),
+)
+QTY = st.integers(1, 160).map(lambda n: n / 4)  # quarter units; qty x price is rounded half-up to cents per line
+PRICE = st.one_of(money_st(st.integers(0, 30000)), unit_price_st(st.integers(0, 300000)))
 VATS = st.sampled_from([0, 7, 19])
 # hour fields of a contract (exactly one is required: 0 < hpw <= 10000, 0 < total <= 100000) and of an offer plan (at
 # most one); the first entries are valid, the rest are what the API refuses with 422
@@ -167,27 +226,33 @@ def maybe_none(strategy):
 
 
 # ---------------------------------------------------------------- personal tax profile (PUT /settings/personal-tax)
+def _euros(top: int, bottom: int = 0):
+    """Money between ``bottom`` and ``top`` euros in exact cents."""
+    return money_st(st.integers(bottom * 100, top * 100))
+
+
+_ZERO = Decimal(0)
 PT_DEFAULTS = {
     "assessment": "single",
     "church_tax_percent": 0,
-    "other_income_year": 0,
-    "other_deductions_year": 0,
-    "other_insurance_year": 0,
+    "other_income_year": _ZERO,
+    "other_deductions_year": _ZERO,
+    "other_insurance_year": _ZERO,
     "children": {"count": 0, "full_allowance": False, "pv_parent": False, "pv_children_under_25": 0},
     "health": {
         "mode": "gkv",
         "krankengeld": True,
         "zusatzbeitrag_percent": None,
-        "pkv_monthly": 0,
-        "pkv_basis_monthly": 0,
-        "pkv_care_monthly": 0,
-        "pkv_employer_subsidy_monthly": 0,
+        "pkv_monthly": _ZERO,
+        "pkv_basis_monthly": _ZERO,
+        "pkv_care_monthly": _ZERO,
+        "pkv_employer_subsidy_monthly": _ZERO,
     },
-    "pension": {"mode": "none", "fixed_monthly": 0},
+    "pension": {"mode": "none", "fixed_monthly": _ZERO},
     "unemployment": {"mode": "none"},
     "employment": None,
 }
-_AMOUNT = st.integers(0, 5000)
+_AMOUNT = _euros(5000)
 
 
 @st.composite
@@ -206,20 +271,20 @@ def _health(draw):
     )
     if draw(st.booleans()):  # the basis share may not exceed the premium, so both are given together
         monthly = draw(_AMOUNT)
-        out |= {"pkv_monthly": monthly, "pkv_basis_monthly": draw(st.integers(0, monthly))}
+        out |= {"pkv_monthly": monthly, "pkv_basis_monthly": draw(money_st(st.integers(0, int(monthly.scaleb(2)))))}
     return out
 
 
 _EMPLOYMENT = st.fixed_dictionaries(
-    {"gross_year": st.integers(0, 200_000)},
+    {"gross_year": _euros(200_000)},
     optional={
         "sv_liable": st.booleans(),
         "steuerklasse": st.sampled_from([None, 1, 3, 4, 6]),
-        "bav_employee_year": st.integers(0, 8000),
-        "bav_employer_year": st.integers(0, 8000),
-        "vwl_employer_year": st.integers(0, 480),
-        "werbungskosten_year": st.integers(0, 5000),
-        "withheld_year": st.one_of(st.none(), st.integers(0, 50_000)),
+        "bav_employee_year": _euros(8000),
+        "bav_employer_year": _euros(8000),
+        "vwl_employer_year": _euros(480),
+        "werbungskosten_year": _euros(5000),
+        "withheld_year": st.one_of(st.none(), _euros(50_000)),
     },
 )
 PROFILE = st.fixed_dictionaries(
@@ -262,9 +327,21 @@ def assert_profile(got: dict, sent: dict) -> None:
         if isinstance(default, dict):
             value = default | value
         if key == "employment" and value is not None:
-            value = {"sv_liable": True, "steuerklasse": None, "bav_employee_year": 0, "bav_employer_year": 0,
-                     "vwl_employer_year": 0, "werbungskosten_year": 0, "withheld_year": None} | value  # fmt: skip
-        assert got[key] == value, (key, got[key], value)
+            value = {"sv_liable": True, "steuerklasse": None, "bav_employee_year": _ZERO, "bav_employer_year": _ZERO,
+                     "vwl_employer_year": _ZERO, "werbungskosten_year": _ZERO, "withheld_year": None} | value  # fmt: skip
+        exact_eq(got[key], value, key)
+
+
+def exact_eq(act, exp, path="") -> None:
+    """Equality of a whole structure; a Decimal in ``exp`` is a money value the API sends as a decimal string."""
+    if isinstance(exp, dict):
+        assert isinstance(act, dict) and act.keys() == exp.keys(), (path, act, exp)
+        for k, v in exp.items():
+            exact_eq(act[k], v, f"{path}.{k}")
+    elif isinstance(exp, Decimal):
+        assert dec(act, path) == exp, (path, act, exp)
+    else:
+        assert act == exp, (path, act, exp)
 
 
 class ApiMachine(RuleBasedStateMachine):
@@ -305,6 +382,9 @@ class ApiMachine(RuleBasedStateMachine):
         self.attachments: list[str] = []  # uploaded PO files (names)
         self.bodies: dict[str, dict] = {}  # last submitted body per document id
         self.settings = {"kleinunternehmer": False, "accounting": "eur"}
+        # invoice id -> totals frozen at finalize (the `issued` snapshot, accounting.md 9.1): a later change of the
+        # Kleinunternehmer flag does not reprice an issued invoice, so finance figures read these, not the live flag
+        self.frozen: dict[str, dict] = {}
         self.personal_tax: dict | None = None  # the stored profile (PUT /settings/personal-tax), boss session only
         self.graveyard: list[str] = []
         self.pw_of_boss = "boss-password-1"
@@ -352,6 +432,8 @@ class ApiMachine(RuleBasedStateMachine):
         if session is not None:
             headers["Authorization"] = "Bearer " + session.token
         self.http.cookies.clear()  # the login cookie must not turn anonymous calls into authenticated ones
+        if "json" in kw:
+            kw["json"] = wire(kw["json"])
         r = self.http.request(method, "/api" + path, headers=headers, **kw)
         self.http.cookies.clear()
         assert r.status_code < 500, f"{method} {path} -> {r.status_code}: {r.text[:300]}"
@@ -462,7 +544,7 @@ class ApiMachine(RuleBasedStateMachine):
             opt = {k: maybe_none(TEXT) for k in OPTIONAL[coll] if k != "rate"} | {"rate": maybe_none(RATE)}
         elif coll == "projects":
             req = {"name": TEXT}
-            opt = dict(customer_id=self.ref("customers"), rate=maybe_none(RATE), budget_hours=maybe_none(RATE),
+            opt = dict(customer_id=self.ref("customers"), rate=maybe_none(RATE), budget_hours=maybe_none(HOURS_BUDGET),
                        color=maybe_none(st.just("#2563eb")), notes=maybe_none(TEXT),
                        kind=st.sampled_from([None, None, "customer", "internal"]),
                        status=st.sampled_from(["active", "paused", "done", "archived"]))  # fmt: skip
@@ -498,8 +580,8 @@ class ApiMachine(RuleBasedStateMachine):
             opt = dict(end=maybe_none(iso_days(11, 20)), note=maybe_none(TEXT),
                        kind=st.sampled_from(["vacation", "holiday", "sick", "other"]))  # fmt: skip
         elif coll == "expenses":
-            req = {"date": DATES, "net": st.integers(0, 2000).map(lambda n: n / 4)}
-            opt = dict(vat=st.integers(0, 400).map(lambda n: n / 4), vat_rate=maybe_none(VATS),
+            req = {"date": DATES, "net": money_st(st.integers(0, 2000).map(lambda n: n * 25))}
+            opt = dict(vat=money_st(st.integers(0, 400).map(lambda n: n * 25)), vat_rate=maybe_none(VATS),
                        vendor=maybe_none(TEXT), category=maybe_none(TEXT), project_id=self.ref("projects"),
                        deductible=st.sampled_from([100, 70, 50, 0]))  # fmt: skip
         elif coll == "templates":
@@ -564,6 +646,13 @@ class ApiMachine(RuleBasedStateMachine):
         return exp
 
     @staticmethod
+    def is_issued(coll, doc) -> bool:
+        """Mirror of ``invoice_state.is_issued`` (alpha9-merge.md 1): only Mark as sent issues an invoice, so in this
+        model (no legacy rows) an invoice is issued exactly when it is ``sent`` or ``paid``. ``draft``, ``final`` and a
+        ``cancelled`` one (it was cancelled from final) are not issued: no snapshot, no posting, no receivable."""
+        return coll == "invoices" and doc["status"] in ("sent", "paid")
+
+    @staticmethod
     def transition_refusal(coll, body, old):
         """Detail of the 409 for a status change of a numbered invoice (draft -> final -> sent/paid/cancelled; back to
         final only via reopen), None when the PUT is allowed. An omitted status keeps the old one."""
@@ -571,6 +660,8 @@ class ApiMachine(RuleBasedStateMachine):
             return None
         old_status = old.get("status") or "draft"
         new_status = body.get("status") or old_status
+        if old.get("cancelled_unsent") and new_status != "cancelled":
+            return "The invoice is cancelled. Reopen it first."
         if new_status == "final" and old_status != "final":
             return 'Use "Back to not sent" (POST /api/invoices/{id}/reopen).'
         if new_status == "draft":
@@ -622,10 +713,20 @@ class ApiMachine(RuleBasedStateMachine):
 
     def check_record(self, coll, exp, act):
         assert act["id"] == exp["id"]
+        if coll == "invoices":  # the snapshot exists exactly while the invoice is issued, and it is the frozen one
+            if exp["status"] in ("sent", "paid"):
+                assert dec(act["issued"]["gross"], "gross") == self.frozen[exp["id"]]["gross"], act.get("issued")
+            else:
+                assert not act.get("issued"), (exp["status"], act.get("issued"))
         subset_eq({k: v for k, v in exp.items() if k not in ("id", "created", "updated")}, act)
         for k in OPTIONAL[coll]:
             if k not in exp:
                 assert k not in act, f"{coll}.{k} should be absent, got {act[k]!r}"
+
+    @staticmethod
+    def line_to_model(ln: dict) -> dict:
+        """A document line as the API sent it (money as strings) in the model's own types."""
+        return {k: (dec(v, k) if k in ("price", "amount") else v) for k, v in ln.items()}
 
     def doc_expected(self, coll, body, old):
         exp = {k: v for k, v in body.items() if v is not None}
@@ -643,6 +744,10 @@ class ApiMachine(RuleBasedStateMachine):
                 exp["number"] = old["number"]
             if exp.get("date") or old.get("date"):  # a PUT cannot drop the date
                 exp["date"] = exp.get("date") or old.get("date")
+        if coll == "invoices":  # server-owned: a cancelled invoice was cancelled from final, so it was never issued
+            exp.pop("cancelled_unsent", None)
+            if exp["status"] == "cancelled":
+                exp["cancelled_unsent"] = True
         exp.setdefault("template_id", "classic")
         lines = []
         for ln in exp["lines"]:
@@ -1145,8 +1250,11 @@ class ApiMachine(RuleBasedStateMachine):
             assert r.status_code == g
             return
         old = self.m[coll].get(rid)
-        if coll in ("invoices", "order_confirmations") and old is not None and old.get("number"):
-            assert r.status_code == 409  # numbered invoices and order confirmations are cancelled, never deleted
+        if coll == "invoices" and old is not None and (old.get("number") or old["status"] != "draft"):
+            assert r.status_code == 409  # issued invoices are credited, never deleted (gapless numbering)
+            return
+        if coll == "order_confirmations" and old is not None and old.get("number"):
+            assert r.status_code == 409  # numbered order confirmations are cancelled, never deleted
             return
         me = self.m["users"][s.user_id]
         if me["role"] != "boss" and coll not in MEMBER_OWN:
@@ -1252,13 +1360,29 @@ class ApiMachine(RuleBasedStateMachine):
             return
         s = data.draw(self.actor())
         rid = data.draw(st.sampled_from(list(self.m[coll])))
-        fresh = data.draw(self.doc_st(coll)) if data.draw(st.booleans()) else None
+        issued = self.is_issued(coll, self.m[coll][rid])
+        if issued:
+            # an issued invoice is frozen (spec 2.1): the body repeats the stored one, with at most the changeable
+            # fields (due_date, notes, reference) moved, or one frozen field changed on purpose
+            fresh = copy.deepcopy(self.bodies[rid])
+            mode = data.draw(st.sampled_from(["same", "allowed", "allowed", "frozen"]))
+            if mode == "allowed":
+                for k, gen in (("due_date", maybe_none(iso_days(5, 40))), ("notes", maybe_none(TEXT)),
+                               ("reference", maybe_none(TEXT))):  # fmt: skip
+                    if data.draw(st.booleans()):
+                        fresh[k] = data.draw(gen)
+            elif mode == "frozen":
+                fresh["title"] = (fresh.get("title") or "") + "!"
+        else:
+            fresh = data.draw(self.doc_st(coll)) if data.draw(st.booleans()) else None
         self.op_update_doc(s, coll, rid, status, paid, fresh)
 
     def op_update_doc(self, s, coll, rid, status, paid, fresh=None):
         if coll == "order_confirmations" and self.revives_second_live_oc(self.m[coll][rid], status):
             return  # two live order confirmations of one offer: what the PO routes then do is not specified
+        issued = self.is_issued(coll, self.m[coll][rid])
         body = copy.deepcopy(fresh if fresh is not None else self.bodies[rid])
+        body.pop("paid_date", None)
         if status is None:
             body.pop("status", None)  # an omitted status keeps the old one
         else:
@@ -1273,6 +1397,17 @@ class ApiMachine(RuleBasedStateMachine):
             return
         if self.invalid(coll, body):
             assert r.status_code == 422, (coll, body, r.text)
+            return
+        old = self.m[coll][rid]
+        if coll == "invoices" and not old.get("number") and status not in (None, "draft"):
+            # spec 2.1: an unnumbered draft only changes through finalize
+            assert r.status_code == 409 and "finalize the draft instead" in r.text, r.text
+            return
+        if issued:
+            self.check_issued_update(rid, body, r)
+            return
+        if coll == "invoices" and old["status"] == "final" and status in ("sent", "paid"):
+            self.check_issue_from_final(rid, body, r, days)
             return
         if self.unknown_project(body, self.m[coll][rid]):
             self.assert_unknown_project(r)
@@ -1298,6 +1433,98 @@ class ApiMachine(RuleBasedStateMachine):
         self.check_record(coll, exp, r.json())
         self.m[coll][rid], self.bodies[rid] = exp, body
         self.dirty.add(coll)
+
+    def check_issue_from_final(self, rid, body, r, days):
+        """PUT ``sent`` / ``paid`` on a ``final`` invoice is Mark as sent (alpha9-merge.md 1): the edits go through the
+        normal write rules first (as ``final``), then the snapshot is taken from the document as it is now and, for
+        ``paid``, a payment of the open amount dated ``paid_date`` is booked."""
+        old = self.m["invoices"][rid]
+        want_paid = body["status"] == "paid"
+        as_final = {k: v for k, v in body.items() if k != "paid_date"} | {"status": "final"}
+        day = body.get("date") or old["date"]
+        if want_paid and (body["paid_date"] < day or body["paid_date"] > date.today().isoformat()):
+            assert r.status_code == 422, (body["paid_date"], day, r.status_code, r.text)
+            return
+        if self.unknown_project(as_final, old):
+            self.assert_unknown_project(r)
+            return
+        if self.internal_conflict("invoices", as_final, old):
+            self.assert_refused_internal(r)
+            return
+        if self.mismatch("invoices", as_final, old):
+            self.assert_refused_by_rule(r)
+            return
+        if (refusal := self.status_refusal("invoices", as_final)) is not None:
+            assert (r.status_code, r.json()) == (422, {"detail": refusal}), r.text
+            return
+        assert r.status_code == 200, (body.get("status"), r.status_code, r.text)
+        exp = self.doc_expected("invoices", as_final, old) | {"id": rid}
+        settle_default_date(exp, r.json(), days)
+        exp["status"] = "sent"
+        exp.setdefault("paid_date", None)  # the key is always present on an issued invoice
+        totals = oracle.doc_totals(exp, self.settings["kleinunternehmer"])
+        self.frozen[rid] = totals  # the snapshot is taken now, from the document as it stands after the edit
+        if want_paid and totals["gross"] != 0:  # nothing open: no payment, the status stays
+            exp["status"], exp["paid_date"] = "paid", body["paid_date"]
+        self.check_record("invoices", exp, r.json())
+        self.m["invoices"][rid] = exp
+        self.bodies[rid] = {k: v for k, v in as_final.items() if k != "status"} | {"status": exp["status"]}
+        self.dirty.add("invoices")
+
+    def check_issued_update(self, rid, body, r):
+        """PUT of an issued invoice (spec 2.1, 2.2): only due_date / notes / reference move; a legacy ``paid`` request
+        books a payment of the open amount; a label (sent/accepted/rejected) only while nothing is paid."""
+        old = self.m["invoices"][rid]
+        known = ("customer_id", "project_id", "lines", "title", "date", "vat_rate", "service_from")
+        if any(k in body and not self.same_frozen(k, body[k], old.get(k)) for k in known):
+            assert r.status_code == 409, r.text
+            return
+        req, cur = body["status"], old["status"]
+        new_status, new_paid = cur, old.get("paid_date")
+        err = None
+        if req == cur:
+            if req == "paid" and body["paid_date"] != old.get("paid_date"):
+                err = 409  # the payment date cannot be changed
+        elif req == "paid":
+            if oracle.doc_totals(old, False)["gross"] == 0:
+                pass  # nothing is open: no payment, the status stays
+            elif body["paid_date"] < old["date"] or body["paid_date"] > date.today().isoformat():
+                err = 422
+            else:
+                new_status, new_paid = "paid", body["paid_date"]
+        elif req in ("sent", "accepted", "rejected"):
+            if cur == "paid":
+                err = 409  # reverse the payment instead
+            else:
+                new_status = req
+        else:
+            err = 409  # draft / cancelled
+        if err:
+            assert r.status_code == err, (err, r.status_code, r.text)
+            return
+        assert r.status_code == 200, r.text
+        exp = {**old, "status": new_status, "paid_date": new_paid}
+        for k in ("due_date", "notes", "reference"):
+            if k in body:
+                if body[k] is None:
+                    exp.pop(k, None)
+                else:
+                    exp[k] = body[k]
+        self.check_record("invoices", exp, r.json())
+        self.m["invoices"][rid] = exp
+        self.bodies[rid] = {**body, "status": new_status}
+        self.bodies[rid].pop("paid_date", None)
+        self.dirty.add("invoices")
+
+    @staticmethod
+    def same_frozen(key, new, old):
+        if key == "lines":
+
+            def norm(ls):
+                return [{k: v for k, v in ln.items() if k != "amount" and v is not None} for ln in ls]
+
+            return norm(new) == norm(old)
+        return (new or None) == (old or None)
 
     def next_number(self, coll, year):
         """Sequences are per document type and per year of the document date; a counter never moves back."""
@@ -1333,6 +1560,9 @@ class ApiMachine(RuleBasedStateMachine):
         if new["status"] == "draft":
             new["status"] = "sent" if coll == "offers" else "final"  # a finalized invoice is not sent yet
         if coll == "invoices":
+            # no snapshot here (alpha9-merge.md 1): Mark as sent takes it, see check_issue_from_final
+            if self.is_issued(coll, new):
+                new.setdefault("paid_date", None)  # the key is always present on an issued invoice
             new.setdefault("due_date", (base + timedelta(days=14)).isoformat())
         elif coll == "offers":
             new.setdefault("valid_until", (base + timedelta(days=30)).isoformat())
@@ -1340,6 +1570,43 @@ class ApiMachine(RuleBasedStateMachine):
         self.m[coll][rid] = new
         self.bodies[rid] = {**self.bodies[rid], "status": new["status"]}
         self.dirty.add(coll)
+
+    @precondition(lambda self: any(i["status"] == "final" for i in self.m["invoices"].values()))
+    @rule(data=st.data(), status=st.sampled_from(["sent", "sent", "paid", "cancelled"]), paid=DATES)
+    def mark_final_invoice(self, data, status, paid):
+        """Mark as sent / sent-and-paid / cancel a ``final`` invoice as stored: sent and paid issue it (snapshot taken
+        now), cancelled never issues it (alpha9-merge.md 1)."""
+        self.tick()
+        s = data.draw(self.actor())
+        rid = data.draw(st.sampled_from([k for k, i in self.m["invoices"].items() if i["status"] == "final"]))
+        self.op_update_doc(s, "invoices", rid, status, paid)
+
+    @precondition(lambda self: self.m["invoices"])
+    @rule(data=st.data(), what=st.sampled_from(["payment", "storno", "partial", "write_off", "settle"]))
+    def money_on_unsent_invoice(self, data, what):
+        """Payments, credit notes, write-offs and settle-discount need an issued invoice: on a draft, final or
+        cancelled one they are 409 ``The invoice is not sent yet. Mark it as sent first.`` and change nothing."""
+        self.tick()
+        open_ids = [k for k, i in self.m["invoices"].items() if not self.is_issued("invoices", i)]
+        if not open_ids:
+            return
+        rid = data.draw(st.sampled_from(open_ids))
+        boss, day = self._boss(), date.today().isoformat()
+        if what == "payment":
+            r = self.call("POST", f"/invoices/{rid}/payments", boss, json={"date": day, "amount": "1.00"})
+        elif what == "settle":
+            r = self.call("POST", f"/invoices/{rid}/settle-discount", boss, json={"date": day, "amount_paid": "1.00"})
+        else:
+            body = {"credit_kind": what, "date": day, "reason": "test"}
+            if what == "partial":
+                body["amounts"] = {"19": "1.00"}
+            r = self.call("POST", f"/invoices/{rid}/credit-notes", boss, json=body)
+        assert (r.status_code, r.json()) == (409, {"detail": "The invoice is not sent yet. Mark it as sent first."}), (
+            what,
+            self.m["invoices"][rid]["status"],
+            r.status_code,
+            r.text,
+        )
 
     @precondition(lambda self: self.m["invoices"])
     @rule(
@@ -1381,6 +1648,8 @@ class ApiMachine(RuleBasedStateMachine):
             return
         assert r.status_code == 200, r.text
         new = {**inv, "status": "final"}  # number, date and every other field stay
+        new.pop("cancelled_unsent", None)  # reopen clears the marker and (not posted) drops the snapshot
+        self.frozen.pop(rid, None)
         self.check_record("invoices", new, r.json())
         self.m["invoices"][rid] = new
         self.bodies[rid] = {**self.bodies[rid], "status": "final"}
@@ -1459,10 +1728,12 @@ class ApiMachine(RuleBasedStateMachine):
         inv = r.json()
         want = sorted((p["name"] + (" – " + t["name"] if t else ""), round(mins / 60, 2), rate, "h")
                       for (_, _, rate), (mins, p, t) in groups.items())  # fmt: skip
-        got = sorted((ln["description"], ln["qty"], ln["price"], ln["unit"]) for ln in inv["lines"])
-        assert len(want) == len(got) and all(a[0] == b[0] and approx(a[1], b[1]) and approx(a[2], b[2]) and a[3] == b[3]
+        got = sorted((ln["description"], ln["qty"], dec(ln["price"], "price"), ln["unit"]) for ln in inv["lines"])
+        assert len(want) == len(got) and all(a[0] == b[0] and approx(a[1], b[1]) and a[2] == b[2] and a[3] == b[3]
                                              for a, b in zip(want, got)), (want, got)  # fmt: skip
-        assert approx(sum(ln["amount"] for ln in inv["lines"]), sum(oracle.line_amount(ln) for ln in inv["lines"]))
+        assert sum(dec(ln["amount"], "amount") for ln in inv["lines"]) == sum(
+            oracle.line_amount(ln) for ln in inv["lines"]
+        )
         dates = sorted(e["date"] for e in picked)
         assert inv["status"] == "draft" and inv["service_from"] == dates[0] and inv["service_to"] == dates[-1]
         assert inv["vat_rate"] == 19 and inv["date"] in days and ("number" not in inv)
@@ -1474,6 +1745,7 @@ class ApiMachine(RuleBasedStateMachine):
         for k in ("po_number", "po_date"):  # the customer's order of the project's offer is printed on its invoices
             assert inv.get(k) == (offer or {}).get(k), (k, inv, offer)
         body = {k: v for k, v in inv.items() if k not in ("id", "created", "updated", "number")}
+        body["lines"] = [self.line_to_model(ln) for ln in body["lines"]]
         exp = self.doc_expected("invoices", {**body, "status": "draft"}, None) | {"id": inv["id"]}
         self.m["invoices"][inv["id"]] = exp
         self.bodies[inv["id"]] = body
@@ -1561,9 +1833,14 @@ class ApiMachine(RuleBasedStateMachine):
             assert {k for k in ("hours_per_week", "total_hours") if c.get(k) is not None} == set(hours)
             for k, val in hours.items():
                 assert approx(c[k], val), (k, c, hours)
-            assert (c.get("rate") == plan.get("rate")) or approx(c.get("rate"), plan.get("rate")), (c, plan)
+            assert (c.get("rate") is None and plan.get("rate") is None) or dec(c["rate"], "rate") == plan["rate"], (
+                c,
+                plan,
+            )
             self.m["contracts"][c["id"]] = DEFAULTS["contracts"] | {
-                k: v for k, v in c.items() if v is not None and k not in ("created", "updated")
+                k: (dec(v, k) if k == "rate" else v)
+                for k, v in c.items()
+                if v is not None and k not in ("created", "updated")
             }
             self.dirty.add("contracts")
         else:
@@ -1976,7 +2253,7 @@ class ApiMachine(RuleBasedStateMachine):
             body["user_id"] = data.draw(st.sampled_from(list(self.m["users"]) + [DEAD_ID]))
         else:
             body["supplier_id"] = data.draw(st.sampled_from(list(self.sup) + [DEAD_ID]))
-            body["rate"] = data.draw(st.sampled_from([60.0, 90.5]))
+            body["rate"] = data.draw(st.sampled_from([M("60"), M("90.5", True), M("90.50"), M("60", True)]))
         r = self.call("POST", "/allocations", s, json=body)
         if (g := self.gate(s, boss_only=True)) is not None:
             assert r.status_code == g
@@ -1990,8 +2267,8 @@ class ApiMachine(RuleBasedStateMachine):
         assert got["kind"] == ("external" if owner_kind == "subcontractor" else "employee")
         subset_eq(stored, got)
         if owner_kind == "subcontractor" and hours_kind == "total":  # M1: q2(total_hours x rate)
-            expected = (Decimal(str(amount)) * Decimal(str(body["rate"]))).quantize(Decimal("0.01"), ROUND_HALF_UP)
-            assert Decimal(str(got["planned_net"])) == expected
+            expected = (Decimal(str(amount)) * body["rate"]).quantize(Decimal("0.01"), ROUND_HALF_UP)
+            assert dec(got["planned_net"], "planned_net") == expected
         self.allocs[got["id"]] = stored
 
     @rule(
@@ -2011,7 +2288,7 @@ class ApiMachine(RuleBasedStateMachine):
                     user_id=user, hours_per_week=10.0)  # fmt: skip
         match why:
             case "both_owners":
-                body.update(supplier_id=sid, rate=60.0)
+                body.update(supplier_id=sid, rate=M("60"))
             case "no_owner":
                 del body["user_id"]
             case "both_hours":
@@ -2019,7 +2296,7 @@ class ApiMachine(RuleBasedStateMachine):
             case "no_hours":
                 del body["hours_per_week"]
             case "rate_on_employee":
-                body["rate"] = 60.0
+                body["rate"] = M("60", True)
             case "no_rate":
                 del body["user_id"]
                 body["supplier_id"] = sid
@@ -2050,7 +2327,7 @@ class ApiMachine(RuleBasedStateMachine):
                     end=(start + timedelta(days=span)).isoformat(), **self.alloc_hours(hours_kind, amount))  # fmt: skip
         to_external = external != switch
         if to_external:
-            body.update(supplier_id=data.draw(st.sampled_from(list(self.sup) or [DEAD_ID])), rate=60.0)
+            body.update(supplier_id=data.draw(st.sampled_from(list(self.sup) or [DEAD_ID])), rate=M("60"))
         else:
             body["user_id"] = data.draw(st.sampled_from(list(self.m["users"])))
         r = self.call("PUT", f"/allocations/{rid}", s, json=body)
@@ -2104,7 +2381,7 @@ class ApiMachine(RuleBasedStateMachine):
         )
         body = {"name": name, "kind": kind, "active": active, "country": "DE"}
         if kind == "person-capacity":
-            body.update(weekly_hours=40.0, workdays=[0, 1, 2, 3], rate=80.0)
+            body.update(weekly_hours=40.0, workdays=[0, 1, 2, 3], rate=M("80", True))
         r = self.call("POST", "/suppliers", s, json=body)
         if (g := self.gate(s, boss_only=True)) is not None:
             assert r.status_code == g, r.text
@@ -2123,7 +2400,7 @@ class ApiMachine(RuleBasedStateMachine):
         old = self.sup.get(sid)
         body = {"name": old["name"] if old else "Renamed", "kind": old["kind"] if old else "company", "active": active}
         if old and old["kind"] == "person-capacity":
-            body.update(weekly_hours=40.0, workdays=[0, 1, 2, 3], rate=80.0)
+            body.update(weekly_hours=40.0, workdays=[0, 1, 2, 3], rate=M("80", True))
         r = self.call("PUT", f"/suppliers/{sid}", s, json=body)
         if (g := self.gate(s, boss_only=True)) is not None:
             assert r.status_code == g, r.text
@@ -2177,8 +2454,8 @@ class ApiMachine(RuleBasedStateMachine):
         sid = data.draw(st.sampled_from(list(self.sup) + [DEAD_ID]))
         pid = data.draw(st.sampled_from(list(self.m["projects"]))) if self.m["projects"] else None
         valid = TODAY - timedelta(days=3) if expired else TODAY + timedelta(days=30)
-        line = {"quantity": hours, "unit": "h", "unit_price": 80.0} if hours else {"quantity": 1, "unit": "flat",
-                                                                                 "unit_price": 500.0}  # fmt: skip
+        line = {"quantity": hours, "unit": "h", "unit_price": M("80", True)} if hours else {"quantity": 1, "unit": "flat",
+                                                                                 "unit_price": M("500")}  # fmt: skip
         body = {"supplier_id": sid, "received_on": "2026-02-20", "valid_until": valid.isoformat(), "lines": [line]}
         if pid:
             body["project_id"] = pid
@@ -2201,7 +2478,8 @@ class ApiMachine(RuleBasedStateMachine):
             got = r.json()
             assert got["status"] == "received" and "allocation_id" not in got
             assert got["effective_status"] == ("expired" if expired else "received")
-            assert (got["hours"], got["net_total"]) == (hours, round(hours * 80.0, 2) if hours else 500.0)
+            assert got["hours"] == hours
+            assert dec(got["net_total"], "net_total") == (Decimal(str(hours)) * 80 if hours else Decimal(500))
             self.inc[got["id"]] = dict(supplier_id=sid, project_id=pid, status="received", allocation_id=None,
                                        valid=valid, plan=plan, kind=sup["kind"], hours=hours)  # fmt: skip
 
@@ -2618,11 +2896,11 @@ class ApiMachine(RuleBasedStateMachine):
         boss = self._boss()
         klein, accrual = self.settings["kleinunternehmer"], self.settings["accounting"] == "accrual"
         for year in (YEAR, YEAR - 1):
-            rev = vat_out = recv = exp_cost = vat_in = 0.0
+            rev = vat_out = recv = exp_cost = vat_in = Decimal(0)
             for inv in self.m["invoices"].values():
                 if inv["status"] in ("draft", "final", "cancelled"):
                     continue  # "final" is not issued yet: no revenue, no VAT, no receivable
-                t = oracle.doc_totals(inv, klein)
+                t = self.frozen.get(inv["id"]) or oracle.doc_totals(inv, klein)
                 if inv["status"] != "paid":
                     recv += t["gross"]
                     if not accrual:
@@ -2633,16 +2911,17 @@ class ApiMachine(RuleBasedStateMachine):
                     vat_out += t["vat"]
             for x in self.m["expenses"].values():
                 if x["date"].startswith(f"{year}-"):
-                    pct = x["deductible"] / 100
-                    exp_cost += (x["net"] + x["vat"]) * pct if klein else x["net"] * pct
-                    vat_in += 0 if klein else x["vat"] * pct
+                    cost, vat = oracle.expense_shares(x, klein)
+                    exp_cost += cost
+                    vat_in += vat
             f = self.call("GET", f"/finance?year={year}", boss).json()
             tot = f["totals"]
-            tol = 0.02 + 0.011 * (len(self.m["invoices"]) + len(self.m["expenses"]))
+            # exact: the server rounds VAT per document and rate group and each expense's deductible share per record
+            # half-up; oracle.doc_totals / oracle.expense_shares do the same, so the sums must agree to the cent
             for key, want in dict(revenue=rev, vat_out=vat_out, expenses=exp_cost, vat_in=vat_in, profit=rev - exp_cost,
                                   vat_due=0 if klein else vat_out - vat_in).items():  # fmt: skip
-                assert abs(tot[key] - want) <= tol, (year, key, tot[key], want, klein, accrual)
-            assert abs(f["open_receivables"] - recv) <= tol, (year, f["open_receivables"], recv)
+                assert dec(tot[key], key) == Decimal(want), (year, key, tot[key], want, klein, accrual)
+            assert dec(f["open_receivables"], "open_receivables") == recv, (year, f["open_receivables"], recv)
             assert f["year"] == year and f["kleinunternehmer"] == klein
 
     @invariant()

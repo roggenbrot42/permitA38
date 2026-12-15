@@ -31,12 +31,24 @@ from permita38.core.numbering import (
 from permita38.core.repository import Repository
 from permita38.core.settings import effective_settings
 
-TYPES = {"invoice": "invoices", "offer": "offers", "order_confirmation": "order_confirmations"}
+TYPES = {
+    "invoice": "invoices",
+    "offer": "offers",
+    "credit_note": "credit_note",
+    "order_confirmation": "order_confirmations",
+}
+#: the settings prefix of each numbered collection (``<prefix>_pattern`` / ``<prefix>_reset``)
+_SETTINGS_KEY = {
+    "invoices": "invoice",
+    "offers": "offer",
+    "credit_note": "credit_note",
+    "order_confirmations": "order_confirmation",
+}
 PREVIEW_COUNT = 5
+CREDIT_NOTE = "credit_note"
 _NUMBER_COLLECTIONS = ("invoices", "offers", "order_confirmations")
-#: the collections that can share one counter (``numbering_shared``); order confirmations always count on their own
+#: the collections that can share one counter (``numbering_shared``); credit notes and order confirmations count on their own
 _SHARED_COLLECTIONS = ("invoices", "offers")
-_SETTING_KEYS = {"invoices": "invoice", "offers": "offer", "order_confirmations": "order_confirmation"}
 
 
 @dataclass(frozen=True)
@@ -48,12 +60,13 @@ class NumberConfig:
 
 
 def coll_for(doc_type: str) -> str:
-    """'invoice' / 'offer' (also 'invoices' / 'offers') -> collection name."""
+    """'invoice' / 'offer' / 'credit_note' (also 'invoices' / 'offers') -> counter collection name. Credit notes are rows of
+    ``invoices`` with ``kind = credit_note`` but have their own counter group ``credit_note``."""
     if doc_type in TYPES.values():
         return doc_type
     if doc_type in TYPES:
         return TYPES[doc_type]
-    raise ServiceError(400, "Unknown document type; use invoice, offer or order_confirmation")
+    raise ServiceError(400, "Unknown document type; use invoice, offer, credit_note or order_confirmation")
 
 
 def _parse_date(value) -> date | None:
@@ -74,7 +87,7 @@ class NumberingService:
     def config(self, doc_type: str) -> NumberConfig:
         coll = coll_for(doc_type)
         st = effective_settings(self.store.settings())
-        key = _SETTING_KEYS[coll]
+        key = _SETTINGS_KEY[coll]
         shared = bool(st.get("numbering_shared")) and coll in _SHARED_COLLECTIONS
         return NumberConfig(coll, st[f"{key}_pattern"], st[f"{key}_reset"], shared)
 
@@ -86,10 +99,12 @@ class NumberingService:
 
     # ------------------------------------------------------------------ documents
     def _docs_in_scope(self, cfg: NumberConfig, period: str, reset: str) -> list[dict]:
-        colls = _SHARED_COLLECTIONS if cfg.shared else (cfg.coll,)
+        colls = _SHARED_COLLECTIONS if cfg.shared else ("invoices" if cfg.coll == CREDIT_NOTE else cfg.coll,)
         out = []
         for c in colls:
             for doc in self.store.list(c):
+                if (doc.get("kind") == "credit_note") != (cfg.coll == CREDIT_NOTE):
+                    continue  # credit notes live in ``invoices`` but count only for their own sequence
                 day = _parse_date(doc.get("date"))
                 if day is not None and period_key(reset, day) == period:
                     out.append(doc)
@@ -225,6 +240,8 @@ class NumberingService:
             number, day = d.get("number"), _parse_date(d.get("date"))
             if not isinstance(number, str) or day is None:
                 continue
+            if d.get("kind") == "credit_note":
+                continue  # credit notes have their own sequence and rules
             n = pattern.match(number)
             key = pattern.series_key(number)
             if n and key is not None and pattern.date_consistent(number, day):
@@ -343,6 +360,8 @@ class NumberingService:
             raise ServiceError(400, str(e)) from None
         if next_number is not None and not 1 <= next_number <= MAX_NUMBER:
             raise ServiceError(400, "The next number must be between 1 and 1000000000")
+        if pattern is not None:
+            self._refuse_credit_note_collision(cfg.coll, new_pattern_text)
         if new_pattern_text != cfg.pattern and self._same_pattern_elsewhere(cfg, new_pattern_text):
             raise ServiceError(400, "Invoices, offers and order confirmations need different patterns.")
         day = self.clock()
@@ -411,11 +430,24 @@ class NumberingService:
             "warnings": warnings,
         }
 
+    def _refuse_credit_note_collision(self, coll: str, pattern: str) -> None:
+        """A credit-note pattern must not produce the numbers of an invoice or offer (and vice versa): equal pattern
+        strings or an equal literal prefix before the first placeholder are refused (422)."""
+        st = effective_settings(self.store.settings())
+        prefix = pattern.split("{", 1)[0]
+        others = ("invoices", "offers") if coll == CREDIT_NOTE else (CREDIT_NOTE,)
+        for other in others:
+            theirs = st[f"{_SETTINGS_KEY[other]}_pattern"]
+            if pattern == theirs or prefix == theirs.split("{", 1)[0]:
+                raise ServiceError(
+                    422, f"The pattern {pattern} could produce the same numbers as the {_SETTINGS_KEY[other]} pattern"
+                )
+
     def _same_pattern_elsewhere(self, cfg: NumberConfig, text: str) -> bool:
         """True when another document type already uses ``text``. Invoices and offers may share a pattern while
         their numbering is shared (they count on one sequence then)."""
         st = effective_settings(self.store.settings())
-        for coll, key in _SETTING_KEYS.items():
+        for coll, key in _SETTINGS_KEY.items():
             if coll == cfg.coll or st[f"{key}_pattern"] != text:
                 continue
             if cfg.shared and coll in _SHARED_COLLECTIONS:
@@ -452,7 +484,7 @@ class NumberingService:
             before = {"pattern": cfg.pattern, "reset": cfg.reset, "next": before_next}
             if pattern is not None or reset is not None:
                 st = self.store.settings()
-                key = _SETTING_KEYS[cfg.coll]
+                key = _SETTINGS_KEY[cfg.coll]
                 st[f"{key}_pattern"] = result["pattern"]
                 st[f"{key}_reset"] = result["reset"]
                 self.store.save_settings(effective_settings(st))

@@ -5,6 +5,72 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+VAT and accounting. permitA38 now keeps your books: every invoice, payment, credit note, expense and trip produces
+balanced, unchangeable journal entries on SKR03 or SKR04 accounts, and the VAT advance return (UStVA), the ZM, the EÜR
+or the balance sheet and a DATEV export are derived from that journal. Corrections are counter-entries, months can be
+locked (GoBD), and an invoice is now issued (frozen and booked) at *Mark as sent*, not at finalize. The tax rules are
+**not yet confirmed by a tax adviser**; the app says so in a banner. Adds the migrations `0020-accounting_journal`,
+`0021-accounting_documents`, `0022-accounting_row_state` and `0023-year_closing_hash`. Guide: `docs/accounting.md`.
+
+**Upgrade note:** the four migrations above change the database. Once the data folder is upgraded, an alpha.9 binary
+(or older) cannot open it any more. Back up the data folder first (`permita38 backup`) and do not go back. Accounting
+stays off until the boss sets it up (Accounting page, or `permita38 accounting init`); until then nothing is booked,
+but issued invoices are already frozen and payments and credit notes are recorded, and they are booked when you set
+accounting up. Invoices and expenses already in the data folder are backfilled at that point and anything doubtful
+goes to a review list instead of being guessed. Accounting supports SQLite only for now.
+
+### Breaking
+- **Money amounts in API responses are decimal strings** with two to six decimals (`"1190.00"`), no longer JSON
+  numbers. Requests accept a decimal string or a number. Quantities, hours, percentages and VAT rates stay numbers.
+  Web money inputs accept a comma or a dot as the decimal separator. See `docs/validation.md`. The OpenAPI contract
+  changes accordingly.
+
+- **Issued invoices are frozen.** An invoice is issued when you press *Mark as sent*: its totals are fixed in a
+  snapshot and it can no longer be edited or deleted (only a few fields such as notes and the payment reference
+  change). `status: "cancelled"` on an issued invoice is refused (issue a credit note); `paid` and `paid_date` are
+  derived from payments. Invoices that are only finalized stay editable. See `docs/specs/credit-notes-payments.md`.
+- **Reopen** (*Back to not sent…*) is refused for a posted invoice, for a credit note, and for an invoice with payments
+  or credit notes; use a credit note (storno) instead.
+
+### Added
+- **Journal and period locks**: immutable, balanced postings with a hash chain per year (`permita38 check-db` checks
+  it); locking a month is final, months lock in order; late documents are booked into the first open month.
+- **Charts SKR03 and SKR04 (2026)**, income basis EÜR or accrual (balance sheet), VAT on invoiced (Soll) or received
+  (Ist) basis, VAT frequency monthly, quarterly or none, Dauerfristverlängerung, small business (§ 19).
+- **VAT return (UStVA)** from the journal per month or quarter: draft, finalize (locks the months), filed, amended
+  return, drift list, deadlines with holiday shift, special prepayment, VAT payments and refunds.
+- **ZM** (Zusammenfassende Meldung) per quarter for EU B2B services, with CSV for the BZSt portal and corrections.
+- **Tax treatments** for sales (standard, small business, EU B2B service) and expenses (standard, no input VAT,
+  reverse charge EU service, reverse charge third country), with a service date.
+- **Partial payments, refunds and reversals** on invoices; **credit notes** (storno, partial, cash discount) and
+  **write-offs** with their own number series (`RK-{year}-{n:04d}`), PDF and automatic reversal of a write-off.
+- **Manual journal entries**, reports (journal, ledger, trial balance, EÜR, P&L, balance sheet, open items),
+  **year closing** (accrual) and **year end** (EÜR) with the chain anchor.
+- **Accounting set-up wizard** (and `permita38 accounting init`) with the review list, the pre-start baseline and
+  opening items for invoices and expenses dated before the start, and returns already filed outside the app.
+- **DATEV export** (EXTF Buchungsstapel, zip with a report) for the tax adviser; needs consultant and client number
+  in Settings.
+- **Accounting checks in `permita38 check-db`** (balance, hash chain, issued state) and a warning when the data
+  folder looks synced while accounting is on.
+- **Data export and restore** include the accounting tables and check the journal chain on restore.
+- **Money page from the journal** once accounting is set up; the banner "These figures are not yet confirmed by a tax
+  adviser" shows while rules are unconfirmed.
+- **Rights**: new areas `accounting` and `vat`; the accountant has full bookkeeping rights, employees none; setting
+  up accounting and closing a year are boss only. API tokens read them but never write (`docs/roles.md`).
+
+### Changed
+- Tighter input validation for money: booleans and non-decimal strings are refused.
+- **Invoices are issued at *Mark as sent*, not at finalize** (#196): finalize assigns the number and posts nothing;
+  *Mark as sent* takes the snapshot and the booking. *Mark as paid* on a not-sent invoice sends it first. Paid without
+  a date records the payment dated today.
+- **Finalized invoices that were not sent block** finalizing a VAT return or ZM, locking a month, the year closing
+  or year end, and setting up accounting, for the periods they are dated in (#216); the message lists them.
+- Payments, refunds, credit notes and write-offs need a sent invoice.
+
+### Fixed
+- Cancelling an invoice that was never sent posts nothing and creates no credit note; it cannot be set to sent or
+  paid again without reopening it.
+
 ## [0.4.0-alpha.9] - 2026-11-30
 
 The sales process from offer to fulfilled contract: the customer's order (PO) is stored and read from its PDF, a

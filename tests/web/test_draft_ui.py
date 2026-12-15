@@ -44,7 +44,9 @@ def test_draft_is_marked_everywhere_until_finalized(browser, srv):
     pg.click("[data-a=docFinalize]")
     pg.wait_for_selector("[data-a=docMarkSent]")
     assert pg.locator("[data-change=docStatus]").count() == 0
-    assert "This is a draft" not in pg.inner_text("main")  # now the "not sent yet" banner (invoice status final)
+    # the draft banner is gone; a finalized invoice (status final, not sent yet) stays editable, not frozen
+    assert "This is a draft" not in pg.inner_text("main")
+    assert pg.locator("#d_frozen").count() == 0
     assert pg.inner_text("[data-a=docSave]") == "Save"
     ctx.close()
 

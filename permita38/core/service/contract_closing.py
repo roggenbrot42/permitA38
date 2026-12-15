@@ -8,6 +8,8 @@ from decimal import Decimal
 from permita38.core import calc
 from permita38.core.money import dec, q2
 from permita38.core.repository import Repository
+from permita38.core.service import invoice_state
+from permita38.core.service.payments import gross_cents_of
 from permita38.core.service.planner.cover import _weekly_demand
 from permita38.core.service.planner.load import NOT_INVOICED, _hours, _rate
 from permita38.core.service.planner.model import Item
@@ -75,8 +77,11 @@ def _attribute(
             by_project.setdefault(it.project_id, []).append(it)
     net: dict[str, Decimal] = {}
     statuses: dict[str, list[str]] = {}
-    for inv in store.list("invoices"):
-        if inv.get("status") in NOT_INVOICED:
+    all_invoices = store.list("invoices")
+    pays = invoice_state.group_by(store.list("payments"), "document_id")
+    notes = invoice_state.group_by(invoice_state.credit_notes_of(all_invoices), "corrects_id")
+    for inv in all_invoices:
+        if inv.get("status") in NOT_INVOICED or inv.get("kind") == "credit_note":
             continue
         if inv.get("offer_id"):  # an invoice that names an offer counts only for that offer's contract (R2.2)
             target = by_offer.get(inv["offer_id"])
@@ -90,8 +95,18 @@ def _attribute(
             )
         if target is None:
             continue
+        # paid is derived from the open amount of an issued invoice (alpha9-merge.md 4), not from the stored status;
+        # a final (not yet sent) invoice is not paid
+        status = inv.get("status") or ""
+        if status != "final":
+            derived = invoice_state.derive(
+                inv, gross_cents_of(inv, settings), pays.get(inv["id"], []), notes.get(inv["id"], [])
+            )
+            if derived.status == "cancelled":
+                continue
+            status = "paid" if derived.open_cents <= 0 else derived.status
         net[target.id] = net.get(target.id, Decimal(0)) + q2(dec(calc.invoice_amounts(inv, settings)["net"]))
-        statuses.setdefault(target.id, []).append(inv.get("status") or "")
+        statuses.setdefault(target.id, []).append(status)
     return net, statuses
 
 

@@ -85,6 +85,8 @@ Open **Planning**:
 
 > These numbers are planning estimates, not tax advice. Check them with your Steuerberater.
 
+Want proper books with a VAT return? See the [accounting guide](accounting.md) (set-up wizard, Mark as sent, credit notes, VAT return, year end, DATEV).
+
 ## 9. Working with a team
 
 Under **Team → + Add person** create employees (or an accountant: read access to the money side, can enter expenses; see [roles](roles.md)). Give each person a username and an initial password; they sign in on the login screen, can change the password from the account menu, track their own time, and book their own time off. You see everyone's week at a glance and can be assigned to projects in the planner. Set a **cost rate** per person to see real project margins.

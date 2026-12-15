@@ -12,6 +12,12 @@
     if (Array.isArray(d)) return d.map(e => { const f = (e.loc || []).filter(x => x !== 'body' && x !== 'query').join('.'); return (f ? f + ': ' : '') + (e.msg || 'invalid'); }).join('; ');
     return fallback;
   }
+  /** A gate 409 names the invoices that block it (alpha9-merge.md 8.7): "number – date" appended to the message, no money. */
+  function withFinalInvoices(text, data) {
+    const list = Array.isArray(data && data.final_invoices) ? data.final_invoices : [];
+    if (!list.length) return text;
+    return text + ' ' + list.map(i => `${i.number || '(no number)'} – ${i.date}`).join('; ');
+  }
   async function request(method, path, body, opts = {}) {
     const headers = {}; const t = store.get();
     if (t) headers.Authorization = 'Bearer ' + t;
@@ -30,7 +36,7 @@
       throw err;
     }
     if (!r.ok) {
-      const err = new Error(detailText(data.detail, r.statusText || 'Request failed'));
+      const err = new Error(withFinalInvoices(detailText(data.detail, r.statusText || 'Request failed'), data));
       err.status = r.status;
       err.data = data;   // the whole error body (e.g. the item list of a refused import)
       err.retryAfter = r.headers.get('Retry-After');

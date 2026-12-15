@@ -24,9 +24,11 @@ NUMBERING_KEYS = (
     "offer_pattern",
     "invoice_reset",
     "offer_reset",
+    "numbering_shared",
+    "credit_note_pattern",
+    "credit_note_reset",
     "order_confirmation_pattern",
     "order_confirmation_reset",
-    "numbering_shared",
 )
 
 
