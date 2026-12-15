@@ -186,8 +186,13 @@ class AccountingMachine(RuleBasedStateMachine):
         return not (self.basis == "eur" and self.vat == "ist")
 
     def posts_for(self, m: Inv) -> bool:
-        """A zero-gross invoice posts no issue entry either (alpha9-merge.md 8.2)."""
-        return self.posts_issue and m.G != 0
+        """A zero-gross invoice posts no issue entry either (alpha9-merge.md 8.2). On cash basis with VAT on issue (Soll)
+        only the VAT of a taxed group is booked, so an invoice of 0 % groups only posts nothing."""
+        if not self.posts_issue or m.G == 0:
+            return False
+        if self.basis == "eur":
+            return any(rate != 0 and net != 0 for rate, net in m.nets.items())
+        return True
 
     def mark_sent(self, m: Inv):
         """final -> sent is the issue event: the snapshot and one ``issue`` posting. When the invoice is dated in a locked
