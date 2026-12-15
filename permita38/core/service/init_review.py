@@ -49,6 +49,7 @@ RESOLUTIONS: dict[str, tuple[str, ...]] = {
     "legacy_cancelled_paid": ("credit_note", "confirm"),  # storno credit note and refund / keep as paid
     "legacy_paid_no_date": ("confirm", "date"),  # confirm = the invoice date
     "legacy_paid_before_invoice": ("confirm", "date"),
+    "migrated_cancellation": (),  # information: the storno of an unpaid legacy cancelled invoice is automatic
     "final_before_start": (),  # information: dated before the start; run refuses until it is sent or cancelled
 }
 
@@ -180,6 +181,8 @@ class ReviewApplier:
             counts[name] = counts.get(name, 0) + 1
 
         for item in items:
+            if not item.resolutions:  # information item: nothing to answer or apply
+                continue
             ans = answers[item.key]
             rec = self.store.get(item.collection, item.id)
             if rec is None:

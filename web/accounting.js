@@ -630,11 +630,15 @@ function wzStep2() {
 }
 function wzStep3() {
   if (!WZ.review.length) return '<p data-testid="wz-review-empty">No record needs a decision. Continue.</p>';
-  const open = WZ.review.filter(it => !WZ.res[it.key]).length;
+  const open = WZ.review.filter(it => (it.resolutions || []).length && !WZ.res[it.key]).length;
   return `<p class="muted">These records cannot be booked without your decision. Nothing is guessed: every row needs an answer before accounting can start.</p>
     <p class="small" id="wz-open" data-testid="wz-open">${open ? `${open} of ${WZ.review.length} rows still need an answer.` : 'Every row has an answer.'}</p>
     <div class="table-wrap"><table><caption class="sr-only">Records that need a decision</caption><thead><tr><th>Record</th><th>What is the problem</th><th>Your answer</th></tr></thead><tbody>
     ${WZ.review.map((it, i) => {
+      if (!(it.resolutions || []).length) {
+        return `<tr data-testid="wz-review-row" data-key="${esc(it.key)}" data-code="${esc(it.code)}" data-info="1">
+        <td><b>${esc(it.number || it.id)}</b><div class="small muted">${esc(it.collection)}</div></td><td><span class="badge">Info</span> ${esc(it.message)}</td><td class="small muted">No answer needed</td></tr>`;
+      }
       const r = WZ.res[it.key] || {}, bad = wzReviewUnresolved().includes(it.key) && !r.action;
       const acts = it.resolutions.map(a => `<option value="${esc(a)}" ${r.action === a ? 'selected' : ''}>${esc(wzActionLabel(it.code, a))}</option>`).join('');
       const extra = r.action === 'treatment' ? `<select id="wz_r${i}_treat" data-change="wzChange" aria-label="Tax treatment">${(it.treatments || []).map(t => `<option value="${esc(t)}" ${r.treatment === t ? 'selected' : ''}>${esc(WZ_TREAT[t] || t)}</option>`).join('')}</select>`
@@ -659,7 +663,7 @@ function wzStep4() {
     }).join('')}</tbody></table></div>`;
 }
 function wzStep5() {
-  const p = WZ.p, open = WZ.review.filter(it => !WZ.res[it.key]).length, filed = WZ.periods.filter(x => (WZ.extr[wzKey(x)] || {}).mode === 'filed').length;
+  const p = WZ.p, open = WZ.review.filter(it => (it.resolutions || []).length && !WZ.res[it.key]).length, filed = WZ.periods.filter(x => (WZ.extr[wzKey(x)] || {}).mode === 'filed').length;
   const bal = p.income_basis === 'accrual' ? (wzBalances().rows || []).length : 0;
   return `<table data-testid="wz-summary"><tbody>
     <tr><td>Chart</td><td>${esc(p.chart.toUpperCase())}</td></tr><tr><td>Income basis</td><td>${esc(ACC_BASIS[p.income_basis])}</td></tr>

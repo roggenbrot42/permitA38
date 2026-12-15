@@ -74,6 +74,7 @@ ALL = {
     ("solldec1", "vat_before_start"): ("confirm",),
     ("cxlpaid1", "legacy_cancelled_paid"): ("credit_note", "confirm"),
     ("cxlpaid2", "legacy_cancelled_paid"): ("credit_note", "confirm"),
+    ("cxlunpd1", "migrated_cancellation"): (),
     ("paidnodt1", "legacy_paid_no_date"): ("confirm", "date"),
     ("paidnodt2", "legacy_paid_no_date"): ("confirm", "date"),
     ("paidbefr2", "legacy_paid_before_invoice"): ("confirm", "date"),
@@ -112,8 +113,10 @@ def test_check_lists_every_case_with_its_resolutions(repo):
         "standard", "no_input_vat", "reverse_charge_eu_service", "reverse_charge_third_country",
     ]  # fmt: skip
     assert next(r for r in review if r.id == "solldec1").as_dict()["treatments"] == []
-    # the unpaid cancelled invoice is no row: its storno is automatic
-    assert "cxlunpd1" not in {r.id for r in review}
+    # the unpaid cancelled invoice is an information row: its storno is automatic, nothing to answer
+    info = next(r for r in review if r.id == "cxlunpd1")
+    assert info.code == "migrated_cancellation" and info.as_dict()["resolutions"] == []
+    assert "performance date 2026-02-03" in info.message
 
 
 def test_external_periods_are_the_ended_months_from_the_start(repo):
@@ -134,7 +137,7 @@ def test_run_without_resolutions_is_409_with_the_keys_and_writes_nothing(repo):
     with pytest.raises(ServiceError) as err:
         AccountingInitService(repo).run(PARAMS, BOSS, TODAY)
     assert err.value.status == 409
-    keys = {r.key for r in AccountingInitService(repo).check(PARAMS, TODAY)}
+    keys = {r.key for r in AccountingInitService(repo).check(PARAMS, TODAY) if r.resolutions}
     assert set(err.value.body["unresolved"]) == keys and len(keys) == 9
     assert {r["key"] for r in err.value.body["review"]} == keys
     assert all(r["resolutions"] for r in err.value.body["review"])
@@ -271,8 +274,9 @@ def test_unpaid_cancelled_invoice_gets_its_storno_without_a_question(repo):
     repo.save("invoices", dict(id="cxlunpd1", customer_id=cu["id"], date="2026-02-03", number="R-4", status="cancelled",
                                lines=[line("100", "19")]))  # fmt: skip
     svc = AccountingInitService(repo)
-    assert svc.check(PARAMS, TODAY) == []
-    assert svc.run(PARAMS, BOSS, TODAY).counts["migrated_cancellation"] == 1
+    (info,) = svc.check(PARAMS, TODAY)
+    assert (info.code, info.resolutions) == ("migrated_cancellation", ())
+    assert svc.run(PARAMS, BOSS, TODAY).counts["migrated_cancellation"] == 1  # no answer needed
     (note,) = repo.find("invoices", corrects_id="cxlunpd1")
     assert (note["credit_kind"], note["date"], note["reason"]) == ("storno", "2026-02-03", "migrated cancellation")
     entries = JournalService(repo).entries(2026, limit=500)
@@ -597,3 +601,15 @@ def test_a_late_failure_leaves_nothing(repo, monkeypatch):
     assert not any(i.get("kind") == "credit_note" for i in repo.list("invoices"))
     assert "paid_date" not in repo.get("invoices", "paidnodt1")
     assert repo.get("expenses", "rcnosup1").get("tax_treatment") is None
+
+
+def test_answer_for_an_information_item_is_refused(repo):
+    cu = customer(repo)
+    repo.save("invoices", dict(id="cxlunpd1", customer_id=cu["id"], date="2026-02-03", number="R-4", status="cancelled",
+                               lines=[line("100", "19")]))  # fmt: skip
+    key = "invoices:cxlunpd1:migrated_cancellation"
+    params = PARAMS.model_copy(update={"review_resolutions": [models.ReviewResolutionIn(key=key, action="confirm")]})
+    with pytest.raises(ServiceError) as err:
+        AccountingInitService(repo).run(params, BOSS, TODAY)
+    assert err.value.status == 422
+    assert repo.find("invoices", corrects_id="cxlunpd1") == []
