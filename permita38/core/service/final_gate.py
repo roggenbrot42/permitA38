@@ -7,6 +7,7 @@ that contains one must not be locked, filed or closed. No SQL here.
 from datetime import date
 from typing import Any
 
+from permita38.core.accounting.postings_issue import performance_date
 from permita38.core.errors import ServiceError
 from permita38.core.repository import Repository
 
@@ -23,14 +24,16 @@ def _is_credit(row: Any) -> bool:
 
 
 def _performance_day(inv: Any, fallback: date) -> date:
-    """The later of ``service_to`` / ``service_date`` when present, else the invoice date."""
-    days = [d for d in (_day(inv.get("service_to")), _day(inv.get("service_date"))) if d is not None]
-    return max(days) if days else fallback
+    """``service_to``, else ``service_from``, else the invoice date (a malformed date falls back to the invoice date)."""
+    try:
+        return performance_date(inv, fallback)
+    except ValueError:
+        return fallback
 
 
 def final_invoices_between(store: Repository, start: date, end: date) -> list[dict[str, Any]]:
     """``[{id, number, date}]`` of the invoices (no credit notes) with status ``final``, or a legacy numbered ``draft``,
-    whose invoice date or performance date (the later of ``service_to`` / ``service_date``, else the date) lies in
+    whose invoice date or performance date (``service_to``, else ``service_from``, else the date) lies in
     ``start``..``end`` (inclusive; docs/specs/alpha9-merge.md 8.5), sorted by date and number."""
     out: list[dict[str, Any]] = []
     for inv in store.list("invoices"):

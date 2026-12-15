@@ -276,7 +276,8 @@ def test_unpaid_cancelled_invoice_gets_its_storno_without_a_question(repo):
     svc = AccountingInitService(repo)
     (info,) = svc.check(PARAMS, TODAY)
     assert (info.code, info.resolutions) == ("migrated_cancellation", ())
-    assert svc.run(PARAMS, BOSS, TODAY).counts["migrated_cancellation"] == 1  # no answer needed
+    result = svc.run(PARAMS, BOSS, TODAY)
+    assert result.counts["migrated_cancellation"] == 1  # no answer needed
     (note,) = repo.find("invoices", corrects_id="cxlunpd1")
     assert (note["credit_kind"], note["date"], note["reason"]) == ("storno", "2026-02-03", "migrated cancellation")
     entries = JournalService(repo).entries(2026, limit=500)
@@ -315,6 +316,22 @@ def test_automatic_storno_carries_the_vat_date_of_the_issue(repo):
     storno_dates = _vat_dates(repo, "credit:")
     assert issue_dates and set(issue_dates) == {"2026-01-20"}
     assert storno_dates and set(storno_dates) == {"2026-01-20"}
+    assert _january_vat_cents(repo) == 0
+
+
+@uses_none_filed
+def test_automatic_storno_of_a_two_rate_invoice_reverses_both_rates_in_the_issue_month(repo):
+    cu = customer(repo)
+    repo.save("invoices", dict(id="cxlperf3", customer_id=cu["id"], date="2026-02-10", number="R-9", status="cancelled",
+                               service_to="2026-01-20", lines=[line("100", "19"), line("50", "7")]))  # fmt: skip
+    AccountingInitService(repo).run(PARAMS, BOSS, TODAY)
+    entries = JournalService(repo).entries(2026, limit=500)
+    storno = sorted(_cents_of(ln) for e in entries if e.event_key.startswith("credit:") for ln in e.lines if ln.tax_key)
+    issued = sorted(_cents_of(ln) for e in entries if e.event_key.startswith("issue:") for ln in e.lines if ln.tax_key)
+    assert issued == [-1900, -350]  # tax lines are credits (negative); the storno reverses them
+    assert storno == [350, 1900]
+    assert _vat_dates(repo, "issue:") == ["2026-01-20"] * 2
+    assert _vat_dates(repo, "credit:") == ["2026-01-20"] * 2
     assert _january_vat_cents(repo) == 0
 
 
@@ -611,5 +628,5 @@ def test_answer_for_an_information_item_is_refused(repo):
     params = PARAMS.model_copy(update={"review_resolutions": [models.ReviewResolutionIn(key=key, action="confirm")]})
     with pytest.raises(ServiceError) as err:
         AccountingInitService(repo).run(params, BOSS, TODAY)
-    assert err.value.status == 422
+    assert err.value.status == 422 and err.value.message == "This item needs no answer."
     assert repo.find("invoices", corrects_id="cxlunpd1") == []
