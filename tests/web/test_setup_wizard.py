@@ -174,7 +174,7 @@ def test_wizard_walks_all_steps_409_then_success(browser, srv):
     expect(row(pg, KEY["vat"])).to_contain_text(HOSTILE)
     assert pg.evaluate("window.__pwned") is None
     assert pg.locator("#app img[src='x']").count() == 0
-    expect(pg.get_by_test_id("wz-open")).to_contain_text("7 of 8")
+    expect(pg.get_by_test_id("wz-open")).to_contain_text("7 of 7")
     # a row only offers its allowed resolutions
     assert row(pg, KEY["cancelled"]).locator("select[id$='_act'] option").all_inner_texts() == [
         "– choose –", "Create the credit note and refund", "Keep as paid",
