@@ -212,13 +212,22 @@ class AccountingInitService:
                 if inv.get("status") == "cancelled" and not any(
                     n.get("credit_kind") == "storno" for n in notes.get(str(inv["id"]), [])
                 ):
-                    if rows or inv.get("paid_date"):  # an unpaid one gets its storno automatically (step 8)
+                    if rows or inv.get("paid_date"):
                         item(
                             "legacy_cancelled_paid",
                             "invoices",
                             inv,
                             "Cancelled after payment, before credit notes existed: issue a storno credit note and "
                             "refund, or keep it as paid",
+                        )
+                    else:  # an unpaid one gets its storno automatically (step 8): information only
+                        perf = self._perf(inv, st, day)
+                        item(
+                            "migrated_cancellation",
+                            "invoices",
+                            inv,
+                            "Cancelled, never paid: a storno credit note is created automatically; its VAT date is "
+                            f"the performance date {perf}, so issue and storno net to zero",
                         )
                     continue
                 perf = self._perf(inv, st, day)
@@ -324,7 +333,8 @@ class AccountingInitService:
             answers = {r.key: r for r in params.review_resolutions}
             applier = self._applier(today)
             applier.validate(review, answers)
-            open_rows = [r for r in review if r.key not in answers]
+            # an information item (no resolutions) is never open
+            open_rows = [r for r in review if r.resolutions and r.key not in answers]
             periods = self.external_periods(params, today)
             filed = applier.returns_to_store(params.external_returns, periods)  # 422 for a period that is no answer
             answered = {(r.year, r.kind, r.no) for r in params.external_returns}

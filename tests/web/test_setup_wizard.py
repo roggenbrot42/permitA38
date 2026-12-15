@@ -31,6 +31,7 @@ KEY = {
     "typed": "expenses:rctyped1:rc_stored_vat",
     "prepaid": "expenses:prepaid1:expense_prepaid",
 }
+INFO = "invoices:cxlunpd1:migrated_cancellation"  # information only: the storno is automatic
 
 
 class FixedDate(date):
@@ -64,6 +65,7 @@ def fill_folder(store):
             **base,
         },
     )
+    store.save("invoices", {"id": "cxlunpd1", "date": "2026-02-03", "number": "R-4", "status": "cancelled", **base})
     store.save("invoices", {"id": "paidnodt1", "date": "2026-03-01", "number": "R-5", "status": "paid", **base})
     store.save(
         "invoices",
@@ -165,11 +167,14 @@ def test_wizard_walks_all_steps_409_then_success(browser, srv):
     pg.get_by_test_id("wz-next").click()
     # step 3: one row of each kind; hostile text is shown as text
     expect(pg.get_by_test_id("wz")).to_have_attribute("data-step", "3")
-    expect(pg.get_by_test_id("wz-review-row")).to_have_count(7)
+    expect(pg.get_by_test_id("wz-review-row")).to_have_count(8)
+    expect(row(pg, INFO)).to_contain_text("Info")
+    expect(row(pg, INFO)).to_contain_text("storno credit note is created automatically")
+    expect(row(pg, INFO).locator("select")).to_have_count(0)
     expect(row(pg, KEY["vat"])).to_contain_text(HOSTILE)
     assert pg.evaluate("window.__pwned") is None
     assert pg.locator("#app img[src='x']").count() == 0
-    expect(pg.get_by_test_id("wz-open")).to_contain_text("7 of 7")
+    expect(pg.get_by_test_id("wz-open")).to_contain_text("7 of 8")
     # a row only offers its allowed resolutions
     assert row(pg, KEY["cancelled"]).locator("select[id$='_act'] option").all_inner_texts() == [
         "– choose –", "Create the credit note and refund", "Keep as paid",
@@ -214,7 +219,7 @@ def test_wizard_walks_all_steps_409_then_success(browser, srv):
     assert (body["chart"], body["income_basis"], body["accounting_start"]) == ("skr03", "accrual", "2026-01-01")
     assert [(o["role"], o["amount"]) for o in body["opening_balances"]] == [("bank", "1000.50"), ("equity", "-1000.50")]
     res = {o["key"]: o for o in body["review_resolutions"]}
-    assert len(res) == 7
+    assert len(res) == 7 and INFO not in res
     assert res[KEY["nodate"]] == {"key": KEY["nodate"], "action": "date", "date": "2026-03-05"}
     assert res[KEY["nosupplier"]]["treatment"] == "reverse_charge_third_country"
     assert res[KEY["vat"]] == {"key": KEY["vat"], "action": "confirm"}
@@ -224,6 +229,7 @@ def test_wizard_walks_all_steps_409_then_success(browser, srv):
     assert all(e["none_filed"] is True for e in ext[1:])
     # success: the result and the links; the VAT and Accounting pages leave the set-up state
     expect(pg.get_by_test_id("wz-done")).to_contain_text("Accounting is set up")
+    expect(pg.get_by_test_id("wz-done")).to_contain_text("migrated cancellation")
     assert status(srv)["initialised"] is True
     pg.get_by_test_id("wz-go-vat").click()
     expect(pg.get_by_role("heading", name="VAT", exact=True)).to_be_visible()
