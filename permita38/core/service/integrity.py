@@ -826,8 +826,8 @@ def _issued_invoices(ctx: Ctx, start: date) -> Iterable[dict]:
 
 
 def _issued_late_before_start(inv: dict, start: date, init_at: int | None) -> bool:
-    """An issued invoice dated before the start whose snapshot ``issued_at`` is after the initialisation time (or
-    after the start itself when no initialisation time is known)."""
+    """An issued invoice dated before the start whose snapshot ``issued_at`` is at or after the initialisation time
+    (the start year's ``opened_at``; the start day itself when no such time is stored)."""
     day = _day(inv.get("date"))
     snap = inv.get("issued")
     at = snap.get("issued_at") if isinstance(snap, dict) else None
@@ -836,7 +836,7 @@ def _issued_late_before_start(inv: dict, start: date, init_at: int | None) -> bo
     if not invoice_state.is_issued(inv) or not isinstance(at, int | float) or isinstance(at, bool):
         return False
     if init_at is not None:
-        return at > init_at
+        return at >= init_at
     return date.fromtimestamp(at) > start
 
 
@@ -852,14 +852,16 @@ def rule_accounting_sanity(ctx: Ctx) -> Iterable[Finding]:
     if start is None:
         return
     keys = {r.get("event_key") for r in ctx.rows("journal_entries")}
-    stamps = [r["created_at"] for r in ctx.rows("journal_entries") if isinstance(r.get("created_at"), int)]
-    init_at = min(stamps) if stamps else None  # the opening entries are posted at the initialisation
+    year = next((r for r in ctx.rows("fiscal_years") if r.get("year") == start.year), None)
+    opened = year.get("opened_at") if year else None  # AccountingInitService.run opens the start year at the init
+    init_at = opened if isinstance(opened, int) and not isinstance(opened, bool) else None
+    soll = year is not None and year.get("vat_basis") == "soll"
     by_id = {r["id"]: r for r in ctx.rows("invoices") if isinstance(r.get("id"), str)}
     for inv in ctx.rows("invoices"):
-        if _issued_late_before_start(inv, start, init_at):
+        if soll and _issued_late_before_start(inv, start, init_at):
             yield Finding("invoice.issued_before_start_late", WARNING, "invoices", inv.get("id"), "issued",
-                          "dated before the accounting start but sent after the initialisation. "
-                          "Its VAT belongs to a period outside the app")  # fmt: skip
+                          "dated before the accounting start, sent after it: its VAT belongs to a period before "
+                          "the books start in the app")  # fmt: skip
     for inv in _issued_invoices(ctx, start):
         if not _has_rates(inv):
             yield Finding("accounting.invoice_no_snapshot", WARNING, "invoices", inv.get("id"), "issued",

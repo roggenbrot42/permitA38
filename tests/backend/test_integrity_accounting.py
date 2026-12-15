@@ -13,8 +13,10 @@ from decimal import Decimal
 import pytest
 
 from permita38.cli.main import main
+from permita38.core import models
 from permita38.core.repository.sqlite import DB_FILENAME
 from permita38.core.service import integrity
+from permita38.core.service.accounting_init import AccountingInitService
 from permita38.core.service.credit_notes import CreditNoteService
 from permita38.core.service.integrity import ACCOUNTING_RULES, IntegrityService
 from permita38.core.service.journal import JournalService
@@ -31,6 +33,7 @@ from .test_issue_posting import (  # noqa: F401  (fixtures and helpers)
     line,
     repo,
     sales,
+    send,
 )
 from .test_rbac import clients  # noqa: F401  (fixture)
 from .test_vat_returns import USER, make_service, post_sale
@@ -186,23 +189,37 @@ def test_a_legacy_cancelled_invoice_without_snapshot_is_reported(repo, books):
     assert codes(repo) == [("accounting.invoice_no_snapshot", "invcanc02")]
 
 
-def _late_snapshot(issued_at: int) -> dict:
-    return {"rates": {}, "issued_at": issued_at}
+def _init_for_real(repo, **changes):
+    params = models.AccountingInitIn(
+        chart="skr03", income_basis="accrual", vat_basis="soll", accounting_start="2026-01-01"
+    ).model_copy(update=changes)
+    AccountingInitService(repo).run(params, BOSS, today=date(2026, 1, 15))
 
 
-def test_an_invoice_dated_before_the_start_but_sent_late_is_warned(repo, books):
-    first = min(e["created_at"] for e in repo.list("journal_entries"))
-    repo.save(
-        "invoices",
-        {"id": "invlate01", "number": "R-5", "status": "sent", "date": "2025-12-20", "lines": [],
-         "issued": _late_snapshot(first + 1000)},
-    )  # fmt: skip
-    repo.save(
-        "invoices",
-        {"id": "invlate02", "number": "R-4", "status": "sent", "date": "2025-12-21", "lines": [],
-         "issued": _late_snapshot(first)},
-    )  # fmt: skip
-    assert codes(repo, "invoice.") == [("invoice.issued_before_start_late", "invlate01")]
+def _send_old_invoice(repo, sales) -> str:
+    inv = draft(repo, "2025-12-10", [line("100.00")], customer=customer(repo))
+    return send(sales, inv["id"])["id"]
+
+
+def test_an_invoice_dated_before_the_start_but_sent_after_the_init_is_warned(repo, sales):
+    _init_for_real(repo)
+    ident = _send_old_invoice(repo, sales)
+    assert codes(repo, "invoice.") == [("invoice.issued_before_start_late", ident)]
+
+
+def test_no_late_warning_under_eur_with_ist(repo, sales):
+    _init_for_real(repo, income_basis="eur", vat_basis="ist")
+    _send_old_invoice(repo, sales)
+    assert codes(repo, "invoice.") == []
+
+
+def test_an_invoice_sent_in_the_same_second_as_the_init_is_still_warned(repo, sales):
+    _init_for_real(repo)
+    ident = _send_old_invoice(repo, sales)
+    year = repo.get("fiscal_years", next(r["id"] for r in repo.list("fiscal_years") if r["year"] == 2026))
+    issued_at = repo.get("invoices", ident)["issued"]["issued_at"]
+    repo.save("fiscal_years", {**year, "opened_at": int(issued_at)})  # the init and the sending share a second
+    assert codes(repo, "invoice.") == [("invoice.issued_before_start_late", ident)]
 
 
 def test_an_invoice_before_the_start_is_not_reported(repo, books):

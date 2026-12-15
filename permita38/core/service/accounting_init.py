@@ -194,7 +194,7 @@ class AccountingInitService:
                 "final_before_start",
                 "invoices",
                 {"id": fin["id"], "number": fin["number"]},
-                f"Finalized, not sent, dated {fin['date']} before the accounting start: mark it as sent or cancel it, "
+                f"Finalized, not sent, dated or performed before the accounting start ({fin['date']}): mark it as sent or cancel it, "
                 "else the initialisation is refused",
             )
         for inv in self.store.list("invoices"):
@@ -222,13 +222,13 @@ class AccountingInitService:
                         )
                     else:  # an unpaid one gets its storno automatically (step 8): information only
                         perf = self._perf(inv, st, day)
-                        item(
-                            "migrated_cancellation",
-                            "invoices",
-                            inv,
-                            "Cancelled, never paid: a storno credit note is created automatically; its VAT date is "
-                            f"the performance date {perf}, so issue and storno net to zero",
+                        text = "Cancelled, never paid: a storno credit note is created automatically; "
+                        text += (
+                            f"its VAT date is the performance date {perf}, so issue and storno net to zero"
+                            if params.vat_basis == "soll"
+                            else "issue and storno net to zero"
                         )
+                        item("migrated_cancellation", "invoices", inv, text)
                     continue
                 perf = self._perf(inv, st, day)
                 if (
