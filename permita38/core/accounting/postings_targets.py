@@ -15,6 +15,7 @@ from permita38.core.accounting.postings_issue import TAX_EU_SVC, TAX_KU, TAX_NON
 from permita38.core.accounting.types import (
     Bases,
     Cents,
+    CreditEvent,
     Entry,
     Event,
     GroupTargets,
@@ -276,6 +277,12 @@ def event_entry(before: InvoiceState | None, after: InvoiceState, bases: Bases, 
         d_amount = (new[key].amount_cents if key in new else 0) - (old[key].amount_cents if key in old else 0)
         d_base = (new[key].base_cents if key in new else 0) - (old[key].base_cents if key in old else 0)
         has_tax = tgt.tax_kind is not None
+        if is_issue and tgt.perf_at_issue:
+            vat_day = snap.perf
+        elif isinstance(event, CreditEvent):
+            vat_day = event.vat_date or event.date
+        else:
+            vat_day = event.date
         if d_amount == 0 and (d_base == 0 or not has_tax):
             continue
         # a zero VAT delta that still moves the base is a statistical line, never a 0 tax line (spec 9.1)
@@ -291,7 +298,7 @@ def event_entry(before: InvoiceState | None, after: InvoiceState, bases: Bases, 
                 tax_kind=tax_kind,
                 tax_rate=tgt.tax_rate,
                 tax_base_cents=Cents(d_base) if has_tax else None,
-                vat_date=(snap.perf if is_issue and tgt.perf_at_issue else event.date) if has_tax else None,
+                vat_date=vat_day if has_tax else None,
                 income_date=event.date if tgt.income and not (d_amount == 0 and tgt.tax_kind == "base_only") else None,
                 open_item_id=snap.document_id if tgt.open_item else None,
             )

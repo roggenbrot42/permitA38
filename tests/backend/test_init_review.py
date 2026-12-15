@@ -16,14 +16,15 @@ from pydantic import ValidationError
 from permita38.core import charts, models
 from permita38.core.errors import ServiceError
 from permita38.core.service.accounting_init import AccountingInitService
+from permita38.core.service.credit_notes import CreditNoteService
 from permita38.core.service.journal import JournalService
 from permita38.core.service.locks import LockService
 from permita38.core.service.vat_returns import VatReturnService
 from permita38.core.settings import ACCOUNTING_START_KEY
 
 from .test_invoice_freeze import cust, issue, store  # noqa: F401  (fixtures)
-from .test_issue_posting import FIXTURES, customer, line, repo, sales  # noqa: F401  (fixtures and helpers)
-from .test_payments import BOSS, pay  # noqa: F401  (fixtures)
+from .test_issue_posting import FIXTURES, customer, draft, init, line, repo, sales  # noqa: F401  (fixtures and helpers)
+from .test_payments import BOSS, issue, pay, send  # noqa: F401  (fixtures)
 from .test_rbac import clients  # noqa: F401  (fixture)
 
 TODAY = date(2026, 6, 10)  # the months January..May 2026 have ended
@@ -280,6 +281,68 @@ def test_unpaid_cancelled_invoice_gets_its_storno_without_a_question(repo):
     # the cancelled invoice is not open any more: the issue and the storno net out to zero in the receivables
     receivables = sum(Decimal(str(ln.amount)) for e in entries for ln in e.lines if ln.role == "receivables")
     assert receivables == 0
+
+
+def _vat_dates(repo, prefix: str) -> list[str]:
+    """The vat_date of every tax line of the entries whose event key starts with ``prefix``."""
+    entries = JournalService(repo).entries(2026, limit=500)
+    return [str(ln.vat_date) for e in entries if e.event_key.startswith(prefix) for ln in e.lines if ln.tax_key]
+
+
+def _january_vat_cents(repo) -> int:
+    """Sum of the tax-line amounts (cents) whose vat_date lies in January 2026."""
+    entries = JournalService(repo).entries(2026, limit=500)
+    return sum(
+        _cents_of(ln) for e in entries for ln in e.lines if ln.tax_key and str(ln.vat_date).startswith("2026-01")
+    )
+
+
+@uses_none_filed
+def test_automatic_storno_carries_the_vat_date_of_the_issue(repo):
+    """Invoice dated 2026-02-10, performed 2026-01-20, net 100.00 + 19.00 VAT, cancelled unpaid: the storno
+    (dated 2026-02-10) reverses the VAT in January, where the issue put it, so January nets to 0.00."""
+    cu = customer(repo)
+    repo.save("invoices", dict(id="cxlperf1", customer_id=cu["id"], date="2026-02-10", number="R-9", status="cancelled",
+                               service_date="2026-01-20", service_to="2026-01-20", lines=[line("100", "19")]))  # fmt: skip
+    AccountingInitService(repo).run(PARAMS, BOSS, TODAY)
+    (note,) = repo.find("invoices", corrects_id="cxlperf1")
+    assert note["date"] == "2026-02-10" and note["vat_date_override"] == "2026-01-20"
+    issue_dates = _vat_dates(repo, "issue:")
+    storno_dates = _vat_dates(repo, "credit:")
+    assert issue_dates and set(issue_dates) == {"2026-01-20"}
+    assert storno_dates and set(storno_dates) == {"2026-01-20"}
+    assert _january_vat_cents(repo) == 0
+
+
+@uses_none_filed
+def test_automatic_storno_without_a_service_date_uses_the_invoice_date(repo):
+    cu = customer(repo)
+    repo.save("invoices", dict(id="cxlperf2", customer_id=cu["id"], date="2026-02-10", number="R-9", status="cancelled",
+                               lines=[line("100", "19")]))  # fmt: skip
+    AccountingInitService(repo).run(PARAMS, BOSS, TODAY)
+    assert set(_vat_dates(repo, "issue:")) == {"2026-02-10"}
+    assert set(_vat_dates(repo, "credit:")) == {"2026-02-10"}
+
+
+def test_a_user_storno_keeps_its_own_date_as_vat_date(repo, sales, pay):
+    init(repo)
+    inv = send(sales, draft(repo, "2026-02-10", [line("100", "19")], service_to="2026-01-20")["id"])
+    cn = CreditNoteService(repo, sales.postings.journal, pay)
+    note = cn.create(inv["id"], credit_kind="storno", date="2026-03-05", reason="Wrong customer", user=BOSS)
+    assert "vat_date_override" not in note
+    assert set(_vat_dates(repo, "issue:")) == {"2026-01-20"}
+    assert set(_vat_dates(repo, "credit:")) == {"2026-03-05"}
+
+
+def test_vat_date_override_in_a_request_body_is_ignored(boss_client, cust, app):
+    inv = issue(boss_client, cust, "2026-02-10")
+    r = boss_client.post(
+        f"/api/invoices/{inv['id']}/credit-notes",
+        json={"credit_kind": "storno", "date": "2026-03-05", "reason": "Test", "vat_date_override": "2026-01-01"},
+    )
+    assert r.status_code in (200, 201), r.text
+    (note,) = app.state.services.store.find("invoices", corrects_id=inv["id"])
+    assert "vat_date_override" not in note
 
 
 @uses_none_filed

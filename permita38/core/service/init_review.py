@@ -16,6 +16,7 @@ from decimal import Decimal
 from typing import Any
 
 from permita38.core import models
+from permita38.core.accounting.postings_issue import performance_date
 from permita38.core.errors import ServiceError
 from permita38.core.money import dec, q2
 from permita38.core.repository import Repository
@@ -23,6 +24,7 @@ from permita38.core.repository.base import Record
 from permita38.core.service.credit_notes import CreditNoteService
 from permita38.core.service.expense_postings import ExpensePostingService
 from permita38.core.service.payments import PaymentService
+from permita38.core.service.posting_state import stored_snapshot
 from permita38.core.service.vat_returns import VatReturnService
 
 __all__ = [
@@ -244,14 +246,19 @@ class ReviewApplier:
 
     def storno_unpaid(self, invoices: list[Record], user: Mapping[str, Any]) -> int:
         """Step 8: a legacy cancelled invoice that was never paid gets its storno credit note, dated the invoice date
-        (the cancel date is unknown)."""
+        (the cancel date is unknown). Its journal lines carry the VAT date of the issue it reverses (the performance
+        date), so issue and storno net to zero in the same VAT period (spec 8.6)."""
         for inv in invoices:
+            invoice_day = date.fromisoformat(str(inv["date"])[:10])
+            snap = stored_snapshot(inv)
+            perf = snap.perf if snap is not None else performance_date(inv, invoice_day)
             self.credit_notes.create(
                 str(inv["id"]),
                 credit_kind="storno",
                 date=str(inv["date"])[:10],
                 reason=MIGRATED_CANCELLATION,
                 user=user,
+                vat_date=perf.isoformat(),
             )
         return len(invoices)
 

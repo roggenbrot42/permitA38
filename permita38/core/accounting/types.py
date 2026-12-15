@@ -7,6 +7,8 @@ from typing import Literal, NewType
 
 from permita38.core.vat_rules import TaxKey, TaxKind
 
+_Date = date  # CreditEvent has a field called ``date``, which shadows the type in its body
+
 __all__ = [
     "AccountNo",
     "Bases",
@@ -152,6 +154,7 @@ class CreditEvent:
     date: date
     kind: CreditKind
     rates: tuple[RateGroup, ...]
+    vat_date: _Date | None = None  # only the automatic storno of a legacy cancellation: the VAT date of its issue
 
 
 Event = IssueEvent | PaymentEvent | CreditEvent
