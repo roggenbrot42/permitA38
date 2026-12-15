@@ -11,6 +11,17 @@ migrations).
 * **Posted** means it also has its `issue` journal entry. The entry is written at Mark as sent when the invoice's
   year is initialised; otherwise the initialisation replay writes it.
 * `draft` and `final` invoices are never issued. A legacy numbered `draft` (R1.3) counts as `final`.
+* **Legacy data** (written before 0.5, no snapshot): a `sent`/`paid` invoice without a snapshot counts as issued
+  (`credit-notes-payments.md` 2.3, legacy read rule); its snapshot is taken at the initialisation. A `cancelled`
+  invoice without a snapshot is ambiguous: written before 0.5 it was issued; cancelled from `final` it never was.
+  * **`final` → `cancelled`** stores the server-owned marker `cancelled_unsent: true` on the invoice (clients cannot
+    set or clear it; reopen removes it).
+  * The **initialisation** takes the snapshots of legacy `sent`/`paid` invoices **and** of `cancelled` invoices
+    without a snapshot and without the marker **before** the review resolutions run, so the storno of an unpaid
+    legacy cancelled invoice (E24) acts on an issued invoice. A `cancelled` invoice with the marker gets no
+    snapshot, no entry and no storno.
+  * An invoice cancelled from `final` under 0.4.0-alpha.9 has no marker and is treated as legacy: it gets its
+    snapshot and the automatic storno, which nets to zero. The review list names it, so the user sees it.
 * One helper, `invoice_state.is_issued(inv)`, decides "issued" everywhere. It replaces every `status != "draft"`
   style check in `core/service/`, `core/accounting/`, the initialisation, `finance_journal`, the DATEV export, the
   UStVA/ZM drill-down and the stateful model. The implementer greps for them; the reviewer greps again.
@@ -44,6 +55,8 @@ migrations).
   that may clear the snapshot; the guard or the service rule that keeps the snapshot unchanged gets this one
   exception.
 * **Never issued** (`cancelled` from `final`): allowed.
+* **Issued, not posted, with payment rows or credit notes:** refused with **409** `The invoice has payments or
+  credit notes; reverse them first.` Removing the snapshot would leave them without their invoice.
 
 All of alpha.9's other reopen rules stay: boss only, session only, a reason, the `numbering_log` row, and the
 refusal of imported originals. The initialisation replay treats `final` like `draft`.
@@ -64,10 +77,13 @@ ZM reports are gated the same way, because an EU-service invoice in `final` is n
 start, using the same message and body: such an invoice would become a pre-start event after the start. The review
 list shows them so the user can mark them sent or cancel them first.
 
-**Mark as sent into a locked period.** The gates make this impossible for new data. It can still happen with legacy
-data, such as a numbered `draft` written by an older version into a month that is now locked. In that case the
-normal late-document rule applies (`accounting.md` sections 7 and 11): the booking date is the first open day, and
-the VAT date moves to the first open day. No new 409.
+**Mark as sent into a locked period** is refused with **409** (the existing issue-posting lock check): a `final`
+invoice stays editable, so its date can be moved into a locked month after the lock. The user moves the date to an
+open month or cancels the invoice. There is no late-document path for an unsent invoice (architect decision
+2026-12-05; replaces the late-document wording of the first version).
+
+**A `cancelled` invoice that was never issued** (`cancelled_unsent`) cannot be set to `sent`, `paid` or any other
+status by a PUT: **409** `The invoice is cancelled. Reopen it first.` Only reopen brings it back (to `final`).
 
 alpha.9's warning banners and the check-db warning `invoice.final_past_period` stay. With accounting initialised, the
 banners use the year's VAT frequency instead of the calendar month. This is optional in this merge; when it is not
@@ -120,3 +136,53 @@ and `0023-year_closing_hash`, so the ordinals stay unique. Their ids stay. Tests
 * The stateful model learns: posting at mark sent; reopen refused when posted; the gates.
 * Migrations: the chain is valid (one head), and a migrated database equals `schema.py`.
 * Order confirmations: money guards are green, and the randomized API models are updated.
+
+## 8. Review decisions (architect, 2026-12-05, after the Full review of c0475d46)
+
+1. **One definition of "issued".** `invoice_state.is_issued(inv)`: the invoice has an `issued` snapshot, **or** it
+   has none and its status is `sent`, `paid` or `cancelled` without the `cancelled_unsent` marker (legacy data). A
+   credit note counts by its own snapshot. The initialisation, `integrity.py`, `calc.py`, `procurement.py` and the
+   other status lists use the helper. (The planner's "not invoiced" list stays as alpha.9 has it.) A PUT to `sent` on
+   a legacy cancelled invoice is therefore refused like any status change of an issued invoice.
+2. **Reopen.**
+   * A credit note (any `credit_kind`, `kind: credit_note`) can never be reopened: **409** `A credit note cannot be
+     reopened.`
+   * Once accounting is initialised (an accounting start is set), an issued invoice is refused with the posted
+     message, whether or not it has an `issue` entry (EÜR/Ist, small business, zero invoices, pre-start invoices
+     with an opening item).
+   * Before initialisation the section 2 rules stay (no payments, no credit notes; the snapshot is removed).
+3. **Mark as sent checks the invoice again**: the same preconditions as finalize (a customer, at least one line, the
+   other finalize checks). The `paid_date` checks are one shared helper for the final → paid path and the issued
+   path.
+4. **An invoice dated before the accounting start, sent after the initialisation,** gets its pre-start baseline at
+   once (`OpeningItemService.sync_invoice`, the "late pre-start event" rule of `accounting.md` section 16) in the
+   same transaction, and a check-db sanity warning `invoice.issued_before_start_late` that its VAT belongs to a
+   period outside the app.
+5. **The gates use the invoice date or the performance date** (the later of `service_to` / `service_date` if
+   present, else the invoice date): an invoice blocks a period when either date lies in it. This covers Soll
+   taxation, where the VAT follows the performance, and the ZM quarter.
+6. **The automatic storno of a legacy cancelled invoice at the initialisation** carries, per rate, the VAT date of
+   the issue it reverses (the performance date), not its own date, so the issue and the storno fall into the same
+   VAT period and net to zero there. The review list shows each such invoice (an information item, no question).
+   Real credit notes keep their own date (§ 17 UStG). Adviser question TA-52.
+7. **The init 409 names the invoices**: the web shows number and date of every entry of `final_invoices`; `check()`
+   lists them as review items.
+8. Smaller: the importer finalizes and issues in **one** transaction; the credit-note create response returns money
+   as decimal strings; the lock preview may return the gate 409 (accepted); the ZM gate blocks on every unsent
+   invoice in the quarter (conservative, accepted); a date edit into an already locked month is refused only at
+   Mark as sent (accepted, section 3).
+
+### Adviser questions from the logic review (to add to `docs/tax-adviser-review.md` as TA-52..55 when this spec
+merges into the release; TA-51 is main's reopen question)
+
+* **TA-52** Before the books start in the app, may an invoice that was already sent be reopened, changed and sent
+  again under the same number, or must it be corrected with a credit note (§ 14c UStG, § 31 UStDV)? (The app allows
+  it only before the initialisation, without payments or credit notes.)
+* **TA-53** A legacy cancellation recorded without a cancel date: is the reversal declared in the period of the
+  original performance (the app's choice, section 8 item 6) or in the period of the invoice or cancellation date?
+  What applies to an invoice that was numbered but never sent?
+* **TA-54** Soll taxation, an invoice written after its performance month was filed: amended return for the
+  performance month, or declared in the current period? (The app refuses Mark as sent into a locked month and gates
+  on the performance date, section 8 item 5.)
+* **TA-55** An invoice dated before the books start in the app but sent afterwards: is its VAT always declared in the
+  earlier period outside the app? (The app posts only the pre-start baseline and warns, section 8 item 4.)
