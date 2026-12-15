@@ -308,7 +308,14 @@ class CreditPostingService:
         groups = tuple(
             RateGroup(Decimal(str(rate)), Cents(int(v["net"])), Cents(int(v["vat"]))) for rate, v in raw.items()
         )
-        event = CreditEvent(str(note["id"]), day, cast(CreditKind, note["credit_kind"]), groups)
+        override = note.get("vat_date_override")
+        event = CreditEvent(
+            str(note["id"]),
+            day,
+            cast(CreditKind, note["credit_kind"]),
+            groups,
+            date.fromisoformat(str(override)[:10]) if override else None,
+        )
         try:
             after = apply_event(before, event)
         except ValueError as exc:

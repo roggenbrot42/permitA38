@@ -168,6 +168,7 @@ class CreditNoteService:
         groups: builtins.list[tuple[Decimal, int, int]],
         lines: builtins.list[dict[str, Any]] | None,
         user: Mapping[str, Any] | None,
+        vat_date: str | None = None,
     ) -> Record:
         """Store and post one credit document. A write-off is an internal voucher: no number (its journal entry
         identifies it), so no PDF is ever rendered for it; every other kind takes the next number."""
@@ -183,6 +184,8 @@ class CreditNoteService:
             "issued": self._snapshot(inv, groups, day),
             "seq": next_event_seq(self.store),
         }
+        if vat_date:  # server-owned: only the automatic storno of a legacy cancellation (never from a request)
+            record["vat_date_override"] = vat_date[:10]
         if credit_kind != "write_off":
             record["number"] = self.numbering.allocate(DOC_TYPE, date_of(day))
         for key in ("project_id", "tax_treatment"):
@@ -213,6 +216,7 @@ class CreditNoteService:
         reason: str,
         amounts: Mapping[str, Decimal | str] | None = None,
         user: Mapping[str, Any] | None = None,
+        vat_date: str | None = None,
     ) -> dict[str, Any]:
         """Issue a ``storno`` (the whole remaining gross), ``partial`` (the given net per rate group) or
         ``write_off`` (the open amount, only when it is > 0) credit note. 422 when it exceeds the remaining net of a
@@ -238,7 +242,14 @@ class CreditNoteService:
             if credit_kind == "storno" and not notes and inv.get("lines"):
                 lines = copy.deepcopy(inv["lines"])  # the whole invoice: the same lines, quantities and prices
             note = self._issue(
-                inv, credit_kind=credit_kind, day=day, reason=reason, groups=groups, lines=lines, user=user
+                inv,
+                credit_kind=credit_kind,
+                day=day,
+                reason=reason,
+                groups=groups,
+                lines=lines,
+                user=user,
+                vat_date=vat_date,
             )
             return self._out(note)
 
