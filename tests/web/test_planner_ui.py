@@ -14,6 +14,18 @@ def monday(d: date) -> date:
     return d - timedelta(days=d.weekday())
 
 
+def holiday_free_monday(d: date) -> date:
+    """First Monday after d whose week and the following week have no public holiday (the planner drops assigned
+    hours on holidays, so a holiday on the last working day would make the over-capacity assertion date dependent)."""
+    from permita38.core.holidays import holidays
+
+    days = holidays(d.year, "") | holidays(d.year + 1, "")
+    m = monday(d) + timedelta(days=7)
+    while any((m + timedelta(days=i)) in days for i in range(14)):
+        m += timedelta(days=7)
+    return m
+
+
 @pytest.fixture
 def srv(tmp_path):
     s = Server(tmp_path)
@@ -28,7 +40,7 @@ def seeded(srv):
 
     h = {"Authorization": "Bearer " + srv.token}
     me = httpx.get(srv.base + "/api/auth/me", headers=h).json()
-    start = monday(date.today()) + timedelta(days=7)
+    start = holiday_free_monday(date.today())
     cust = httpx.post(srv.base + "/api/customers", headers=h, json={"name": "Demo Customer A"}).json()
     proj = httpx.post(
         srv.base + "/api/projects", headers=h, json={"name": "Demo project P", "customer_id": cust["id"]}
