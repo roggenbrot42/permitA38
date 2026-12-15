@@ -835,9 +835,11 @@ def _issued_late_before_start(inv: dict, start: date, init_at: int | None) -> bo
         return False
     if not invoice_state.is_issued(inv) or not isinstance(at, int | float) or isinstance(at, bool):
         return False
+    if isinstance(snap, dict) and snap.get("by_init"):
+        return False  # the initialisation itself took this snapshot for a legacy invoice
     if init_at is not None:
         return at >= init_at
-    return date.fromtimestamp(at) > start
+    return date.fromtimestamp(at) >= start
 
 
 def _has_rates(doc: dict) -> bool:

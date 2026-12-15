@@ -448,7 +448,8 @@ class AccountingInitService:
             day = _day(inv.get("date"))
             if not _issued(inv) or inv.get("issued") or day is None:
                 continue
-            self.store.save("invoices", {**inv, "issued": build_snapshot(self.store, inv, st, day)})
+            snap = {**build_snapshot(self.store, inv, st, day), "by_init": True}  # taken by the init, not by sending
+            self.store.save("invoices", {**inv, "issued": snap})
             n += 1
         return n
 

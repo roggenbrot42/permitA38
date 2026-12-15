@@ -207,6 +207,17 @@ def test_an_invoice_dated_before_the_start_but_sent_after_the_init_is_warned(rep
     assert codes(repo, "invoice.") == [("invoice.issued_before_start_late", ident)]
 
 
+def test_a_legacy_sent_invoice_snapshotted_by_the_init_is_not_warned(repo):
+    repo.save(
+        "invoices",
+        {"id": "invlegacy1", "number": "R-1", "status": "sent", "date": "2025-12-10", "customer_id": customer(repo)["id"],
+         "lines": [line("100.00")]},
+    )  # fmt: skip
+    _init_for_real(repo)
+    assert repo.get("invoices", "invlegacy1")["issued"]["by_init"] is True
+    assert codes(repo, "invoice.") == []
+
+
 def test_no_late_warning_under_eur_with_ist(repo, sales):
     _init_for_real(repo, income_basis="eur", vat_basis="ist")
     _send_old_invoice(repo, sales)
