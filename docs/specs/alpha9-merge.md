@@ -158,7 +158,7 @@ and `0023-year_closing_hash`, so the ordinals stay unique. Their ids stay. Tests
    once (`OpeningItemService.sync_invoice`, the "late pre-start event" rule of `accounting.md` section 16) in the
    same transaction, and a check-db sanity warning `invoice.issued_before_start_late` that its VAT belongs to a
    period outside the app.
-5. **The gates use the invoice date or the performance date** (the later of `service_to` / `service_date` if
+5. **The gates use the invoice date or the performance date** (the performance date as the postings define it, `postings_issue.performance_date`: `service_to`, else `service_from`, else the invoice date; corrected in section 9; old wording: the later of `service_to` / `service_date` if
    present, else the invoice date): an invoice blocks a period when either date lies in it. This covers Soll
    taxation, where the VAT follows the performance, and the ZM quarter.
 6. **The automatic storno of a legacy cancelled invoice at the initialisation** carries, per rate, the VAT date of
@@ -185,4 +185,25 @@ merges into the release; TA-51 is main's reopen question)
   performance month, or declared in the current period? (The app refuses Mark as sent into a locked month and gates
   on the performance date, section 8 item 5.)
 * **TA-55** An invoice dated before the books start in the app but sent afterwards: is its VAT always declared in the
-  earlier period outside the app? (The app posts only the pre-start baseline and warns, section 8 item 4.)
+  earlier period outside the app? (The app posts only the pre-start baseline and warns, section 8 item 4; under Ist the VAT of a later payment is declared in the app, section 9.)
+
+## 9. Review decisions (architect, 2026-12-15, after the Full review of c0475d46..6f92f211)
+
+1. **`vat_date_override` is server-owned.** It joins `INTERNAL_DOCUMENT_FIELDS` (so `DocumentIn`/`InvoiceIn` drop it
+   and it is in `_SERVER_OWNED`), `RecordService.prepare_document` pops it from every request and carries it over from
+   the stored record. Only `ReviewApplier.storno_unpaid` sets it. `post_credit` parses it tolerantly: a non-ISO value
+   is a `ServiceError(422)`, never a 500. The transfer restore copies rows verbatim (trusted backup data, as for every
+   other server-owned field).
+2. **One performance date.** The final-invoice gates (`final_gate.py`) call `postings_issue.performance_date()`
+   (`service_to`, else `service_from`, else the invoice date). An invoice blocks a period when its invoice date or this
+   performance date lies in it. The init messages say "dated or performed before the accounting start".
+3. **The late pre-start warning** (`invoice.issued_before_start_late`) compares the invoice's `issued_at` with the
+   stored time of the initialisation, never with journal rows; issued at or after that time counts as late. It is
+   raised **only under Soll** (`vat_basis` soll): under Ist the VAT of a later payment arises in the app, which is
+   correct. Wording: "dated before the accounting start, sent after it: its VAT belongs to a period before the books
+   start in the app".
+4. **`migrated_cancellation` message by VAT basis.** Soll: as now (the VAT date). Ist: "Cancelled, never paid: a storno
+   credit note is created automatically; issue and storno net to zero" (no VAT date).
+5. **An answer to an information item** is refused with 422 `This item needs no answer.`; the wizard counts only rows
+   with resolutions ("N of M rows still need an answer").
+6. `calc._legacy_figures` uses `invoice_state.is_issued`.
