@@ -678,6 +678,7 @@ INTERNAL_DOCUMENT_FIELDS = (
     "payments",
     "credit_notes",
     "creditable",
+    "vat_date_override",
 )
 
 

@@ -458,7 +458,10 @@ class RecordService:
             raise ServiceError(422, f"An order confirmation cannot be {doc['status']}.")
         for k in _IMPORT_FIELDS:  # owned by the importer: a client can neither forge nor drop them
             doc.pop(k, None)
+        doc.pop("vat_date_override", None)  # set only by the automatic storno (ReviewApplier), never by a client
         if old:
+            if "vat_date_override" in old:
+                doc["vat_date_override"] = old["vat_date_override"]
             doc["number"] = old.get("number")  # numbers are only assigned via finalize
             if coll in ("invoices", "order_confirmations"):
                 self._check_invoice_transition(old, doc, coll)

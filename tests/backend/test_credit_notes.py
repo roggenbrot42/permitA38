@@ -482,3 +482,49 @@ def test_api_rights(clients, cust, boss_client):
     r = clients["accountant"].post(url(inv), json=body)
     assert r.status_code == 201, r.text
     assert boss_client.get(url(inv)).json()[0]["id"] == r.json()["id"]
+
+
+def test_vat_date_override_is_server_owned_on_post(boss_client, cust):
+    body = {
+        "customer_id": cust["id"],
+        "date": "2026-02-01",
+        "lines": [line("100.00", "19")],
+        "vat_date_override": "2019-01-01",
+    }
+    r = boss_client.post("/api/invoices", json=body)
+    assert r.status_code in (200, 201), r.text
+    assert "vat_date_override" not in r.json()
+    assert "vat_date_override" not in boss_client.get(f"/api/invoices/{r.json()['id']}").json()
+
+
+def test_vat_date_override_cannot_be_set_by_put(repo, sales, cn):
+    init(repo)
+    inv = two_group_invoice(repo, sales)
+    sales.update_invoice(BOSS, inv["id"], {**inv, "vat_date_override": "2019-01-01"})
+    assert "vat_date_override" not in repo.get("invoices", inv["id"])
+    note = cn.create(
+        inv["id"], credit_kind="partial", date="2026-03-10", reason="Part", amounts={"19": "100.00"}, user=BOSS
+    )
+    stored = repo.save("invoices", {**repo.get("invoices", note["id"]), "vat_date_override": "2026-03-05"})
+    sales.update_invoice(BOSS, note["id"], {**stored, "vat_date_override": "2019-01-01"})
+    assert repo.get("invoices", note["id"])["vat_date_override"] == "2026-03-05"
+    sales.update_invoice(BOSS, note["id"], {k: v for k, v in stored.items() if k != "vat_date_override"})
+    assert repo.get("invoices", note["id"])["vat_date_override"] == "2026-03-05"
+
+
+def test_vat_date_override_cannot_be_set_on_a_draft(repo, sales):
+    d = draft(repo, "2026-03-02", [line("100.00", "19")])
+    sales.update_invoice(BOSS, d["id"], {**d, "vat_date_override": "2019-01-01"})
+    assert "vat_date_override" not in repo.get("invoices", d["id"])
+
+
+def test_a_garbage_stored_override_is_422_not_a_crash(repo, sales, cn):
+    init(repo)
+    inv = two_group_invoice(repo, sales)
+    note = cn.create(
+        inv["id"], credit_kind="partial", date="2026-03-10", reason="Part", amounts={"19": "100.00"}, user=BOSS
+    )
+    bad = repo.save("invoices", {**repo.get("invoices", note["id"]), "vat_date_override": "garbage"})
+    with pytest.raises(ServiceError) as exc:
+        cn.posting.post_credit(repo.get("invoices", inv["id"]), bad, BOSS)
+    assert exc.value.status == 422

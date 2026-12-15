@@ -309,12 +309,16 @@ class CreditPostingService:
             RateGroup(Decimal(str(rate)), Cents(int(v["net"])), Cents(int(v["vat"]))) for rate, v in raw.items()
         )
         override = note.get("vat_date_override")
+        try:
+            override_day = date.fromisoformat(str(override)[:10]) if override else None
+        except ValueError as exc:
+            raise ServiceError(422, "The stored vat_date_override of the credit note is not an ISO date.") from exc
         event = CreditEvent(
             str(note["id"]),
             day,
             cast(CreditKind, note["credit_kind"]),
             groups,
-            date.fromisoformat(str(override)[:10]) if override else None,
+            override_day,
         )
         try:
             after = apply_event(before, event)
