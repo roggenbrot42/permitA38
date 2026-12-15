@@ -185,6 +185,10 @@ class AccountingMachine(RuleBasedStateMachine):
         """An issue entry exists unless income is cash basis (EÜR) and VAT is on receipt (nothing to book yet)."""
         return not (self.basis == "eur" and self.vat == "ist")
 
+    def posts_for(self, m: Inv) -> bool:
+        """A zero-gross invoice posts no issue entry either (alpha9-merge.md 8.2)."""
+        return self.posts_issue and m.G != 0
+
     def mark_sent(self, m: Inv):
         """final -> sent is the issue event: the snapshot and one ``issue`` posting. When the invoice is dated in a locked
         month it is refused with 409 and stays final (alpha9-merge.md 3): the journal invariant checks it."""
@@ -198,7 +202,7 @@ class AccountingMachine(RuleBasedStateMachine):
         m.issue()
         j = r.json()
         assert j["status"] == "sent"
-        want = before + (1 if self.posts_issue else 0)
+        want = before + (1 if self.posts_for(m) else 0)
         assert len(self.entries()) == want, "Mark as sent must book exactly the issue entry"
         m.due_date = j["due_date"]
         issued = j["issued"]
@@ -224,7 +228,7 @@ class AccountingMachine(RuleBasedStateMachine):
         got = self.get(m)
         (pay,) = got["payments"]
         m.pay(pay["id"], day, m.G)
-        assert len(self.entries()) >= before + (2 if self.posts_issue else 1), "issue and payment entries expected"
+        assert len(self.entries()) >= before + (2 if self.posts_for(m) else 1), "issue and payment entries expected"
         assert got["issued"]["gross"] == fmt(m.G)
         m.due_date = got["due_date"]
         self.check_inv(m, got)
@@ -245,7 +249,7 @@ class AccountingMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.inv)
     @rule(data=st.data())
     def reopen(self, data):
-        """Reopen: 409 for a draft, a final and a posted (issued) invoice; a cancelled-from-final one goes back to final."""
+        """Reopen: 409 for a draft, a final and any issued invoice (posted or not, accounting is initialised); a cancelled-from-final one goes back to final."""
         m = data.draw(st.sampled_from(list(self.inv.values())))
         before = len(self.entries())
         r = self.req("POST", f"/invoices/{m.id}/reopen", json={"reason": "Reason"})
@@ -254,15 +258,9 @@ class AccountingMachine(RuleBasedStateMachine):
             assert r.json()["status"] == "final" and "cancelled_unsent" not in r.json(), r.json()
             assert len(self.entries()) == before
             m.stage = "final"
-        elif m.stage == "issued" and not self.posts_issue and m.label == "sent" and not m.rows and not m.credits:
-            # issued but not posted (nothing to book): allowed, the snapshot goes (alpha9-merge.md 2)
-            assert r.status_code == 200, r.text
-            assert r.json()["status"] == "final" and not r.json().get("issued"), r.json()
-            assert len(self.entries()) == before
-            m.stage, m.draft = "final", True
-        elif m.stage == "issued":  # posted, or paid / credited / relabelled: refused, nothing changes
+        elif m.stage == "issued":  # any issued invoice: refused, nothing changes
             self.refused(r, 409, before, "reopen of an issued invoice")
-            if self.posts_issue and m.label == "sent" and not m.rows and not m.credits:
+            if m.label == "sent" and not m.rows and not m.credits:
                 assert (
                     r.json()["detail"]
                     == "This invoice is posted. Issue a credit note (storno) instead of reopening it."

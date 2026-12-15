@@ -341,3 +341,32 @@ def test_409_for_an_unanswered_external_period_goes_to_step_4(browser, srv):
     expect(pg.locator("[data-period='2026-month-3']")).to_have_attribute("data-unresolved", "1")
     ctx.close()
     assert not problems, problems
+
+
+def test_final_invoice_before_the_start_names_number_and_date_in_the_error(browser, srv):
+    store = srv.app.state.services.store
+    cu = store.list("customers")[0]
+    store.save(
+        "invoices",
+        {
+            "id": "finalbef1",
+            "date": "2025-11-10",
+            "number": "R-FIN-1",
+            "status": "final",
+            "customer_id": cu["id"],
+            "lines": [{"description": "Work", "qty": 1, "price": "100", "vat": "19"}],
+        },
+    )
+    ctx, pg, problems = boss_page(browser, srv)
+    posts = capture_posts(pg)
+    walk_to_step3(pg, srv)
+    pg.get_by_test_id("wz-next").click()
+    for n in range(1, 6):
+        pg.locator(f"[data-period='2026-month-{n}'] select").select_option("none")
+    pg.get_by_test_id("wz-next").click()
+    pg.get_by_test_id("wz-submit").click()
+    expect(pg.get_by_test_id("wz-err")).to_contain_text("R-FIN-1 \u2013 2025-11-10")
+    assert len(posts) == 1
+    assert status(srv)["initialised"] is False
+    ctx.close()
+    assert not problems, problems

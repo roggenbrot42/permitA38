@@ -212,6 +212,31 @@ def test_a_failure_in_the_middle_of_the_batch_rolls_everything_back(repo, svc, m
     assert repo.settings() == counters and svc.numbering.preview("invoice", 1) == next_before
 
 
+def test_a_failing_issue_after_finalize_of_the_same_row_leaves_no_number_no_invoice_no_entry(repo, svc, monkeypatch):
+    init(repo)
+    counters = repo.settings()
+    next_before = svc.numbering.preview("invoice", 1)
+    real = SalesService.finalize
+    finalized = []
+
+    def finalize_spy(self, *a, **k):
+        out = real(self, *a, **k)
+        finalized.append(out["number"])  # the row is finalized (number taken) before the issue step fails
+        return out
+
+    def broken_issue(self, *a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(SalesService, "finalize", finalize_spy)
+    monkeypatch.setattr(SalesService, "_issue", broken_issue)
+    with pytest.raises(RuntimeError):
+        run(svc, HEAD + "A-1;05.02.2026;Acme;100;19;119;;sent\n")
+    assert finalized == ["A-1"]
+    assert repo.list("invoices") == [] and repo.list("customers") == [] and repo.list("import_batches") == []
+    assert keys(repo) == [] and repo.list("payments") == []
+    assert repo.settings() == counters and svc.numbering.preview("invoice", 1) == next_before
+
+
 def test_invoice_overwrite_is_refused_once_the_import_is_posted(repo, svc):
     init(repo)
     run(svc, HEAD + "A-1;05.02.2026;Acme;100;19;119;;sent\n")
